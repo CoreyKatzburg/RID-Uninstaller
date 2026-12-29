@@ -15,6 +15,7 @@ const USAGE: &str = "usage:
   rid uninstall <name> [options]   run the program's uninstaller, then remove leftovers
   rid force-remove <name> [options]  remove files and registry items without the uninstaller
   rid remove-entry <name> [options]  remove only the entry from the installed-programs list
+  rid leftovers [--json]           leftovers of programs that are gone, whole PC (changes nothing)
   rid history [--json]             removals that can still be undone
   rid startup [--json]             programs that start with Windows
   rid update [--json]              packages a package manager can update
@@ -111,6 +112,7 @@ fn main() -> ExitCode {
         ["uninstall", name] => reported(&opts, |out| uninstall_one(name, has("--quiet"), !has("--no-clean"), &opts, out)),
         ["force-remove", name] => reported(&opts, |out| force_remove(name, &opts, out)),
         ["remove-entry", name] => reported(&opts, |out| remove_entry(name, &opts, out)),
+        ["leftovers"] => leftovers(opts.json),
         ["history"] => history(opts.json),
         ["key", name] => rid_core::names::name_keys(name).pop().map(|key| println!("{key}")).ok_or_else(|| String::from("this name is too generic to file rules under").into()),
         ["trace", command] => trace(command, has("--msi")),
@@ -268,6 +270,24 @@ fn print_leftovers(found: &[Leftover], marked: impl Fn(&Leftover) -> bool, json:
         let mark = if marked(l) { 'x' } else { ' ' };
         say!(json, "  [{mark}] {}  ({:?}, {} KB)", describe(&l.target), l.evidence, l.size_kb);
     }
+}
+
+/// The whole-PC scan of the window's Leftovers page, as a list. It only reads.
+fn leftovers(json: bool) -> Result<(), Failure> {
+    let installed = inventory::list_full();
+    let report = rid_core::orphans::scan(&installed.apps, &Roots::from_system());
+    if json {
+        print_json(&report);
+    } else {
+        for item in &report.items {
+            let mark = if item.certain { 'x' } else { ' ' };
+            println!("[{mark}] {}  ({:?}, {} KB)", describe(&item.target), item.reason, item.size_kb);
+        }
+    }
+    for warning in &report.warnings {
+        eprintln!("warning: {warning}");
+    }
+    Ok(())
 }
 
 fn scan_one(name: &str, json: bool, rules_server: Option<&str>) -> Result<(), Failure> {
