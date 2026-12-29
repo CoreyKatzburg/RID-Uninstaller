@@ -52,4 +52,5 @@ pub mod unlisted;
 pub mod updates;
 pub mod upgrade;
 pub mod usage;
+pub mod windows_folders;
 pub mod worker;

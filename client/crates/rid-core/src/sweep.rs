@@ -27,7 +27,7 @@ use crate::orphans;
 use crate::safety::{self, Roots, norm, within};
 use crate::scan::{self, Target};
 use crate::suggestions::{Action, Group, Suggestion, Why};
-use crate::{links, procs, removed_tools, startup, tasks};
+use crate::{links, procs, removed_tools, startup, tasks, windows_folders};
 
 /// A loose file from this size on gets its own row; smaller ones share one.
 const OWN_ROW_KB: u64 = 10 * 1024;
@@ -48,10 +48,6 @@ const SYSTEM_DATA: [&str; 33] = [
     "nvidia corporation", "amd", "intel", "realtek", "diagnostics", "elevateddiagnostics", "inethistory", "peerdistrepub",
     "toastnotificationmanagercompat", "packagemanagement", "isolatedstorage", "systemtemp",
 ];
-
-/// Folders Windows makes itself and puts back when they are removed.
-const WINDOWS_MAKES_THESE: [&str; 7] =
-    ["camera roll", "saved pictures", "playlists", "captures", "sound recordings", "powershell", "windowspowershell"];
 
 /// At the top of a drive: Windows' own folders.
 const DRIVE_SYSTEM_FOLDERS: [&str; 15] = [
@@ -502,9 +498,6 @@ impl Sweep<'_> {
                 self.personal_folder(&path, depth + 1);
                 continue;
             }
-            if meta.is_dir() && WINDOWS_MAKES_THESE.contains(&lower.as_str()) && holds_no_files(&path, 4) {
-                continue;
-            }
             let group = if saves || lower.contains("save") { Group::GameSaves } else { Group::YourFiles };
             let why = if group == Group::GameSaves { Why::GameSave } else { Why::Personal };
             let size_kb = meta.len().div_ceil(1024);
@@ -714,7 +707,26 @@ pub fn sweep(apps: &[App], roots: &Roots, already_listed: &[PathBuf], drives: &[
     pass.app_data();
     pass.drive_folders(drives);
     pass.empty_folders();
-    pass.found
+    // Windows' own folders are never offered, and what is tied to Windows is left for the user to tick.
+    let mut found = pass.found;
+    found.retain(|suggestion| !single_folder(suggestion).is_some_and(|folder| windows_folders::is_windows_own(folder, roots)));
+    for suggestion in &mut found {
+        if single_folder(suggestion).is_some_and(windows_folders::is_windows_related) {
+            suggestion.ticked = false;
+        }
+    }
+    found
+}
+
+/// The folder a row removes, when it removes exactly one.
+fn single_folder(suggestion: &Suggestion) -> Option<&Path> {
+    match &suggestion.action {
+        Action::Delete { targets } => match targets.as_slice() {
+            [Target::Dir { path }] => Some(Path::new(path)),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 #[cfg(test)]

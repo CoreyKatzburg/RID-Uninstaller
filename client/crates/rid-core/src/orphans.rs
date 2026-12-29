@@ -27,7 +27,7 @@ use crate::confidence::{Confidence, Signal};
 use crate::inventory::{App, date_from_unix};
 use crate::safety::{self, Roots, norm, within};
 use crate::scan::{self, Target};
-use crate::{cmdline, links, msi, names, procs, removed_tools, sources, startup, tasks};
+use crate::{cmdline, links, msi, names, procs, removed_tools, sources, startup, tasks, windows_folders};
 
 const RECENT_SECS: u64 = 30 * 86_400;
 const VERY_STALE_SECS: u64 = 180 * 86_400;
@@ -1780,6 +1780,13 @@ pub fn scan(installed: &[App], roots: &Roots) -> Report {
 
     let mut seen = HashSet::new();
     items.retain(|item| seen.insert(item.id.clone()));
+    // Windows' own folders are never offered, and what is tied to Windows is left for the user to tick.
+    items.retain(|item| !matches!(&item.target, Target::Dir { path } if windows_folders::is_windows_own(Path::new(path), roots)));
+    for item in &mut items {
+        if matches!(&item.target, Target::Dir { path } if windows_folders::is_windows_related(Path::new(path))) {
+            item.certain = false;
+        }
+    }
     items.sort_by(|a, b| {
         category_rank(a.category)
             .cmp(&category_rank(b.category))
