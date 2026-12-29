@@ -16,6 +16,7 @@ const USAGE: &str = "usage:
   rid force-remove <name> [options]  remove files and registry items without the uninstaller
   rid remove-entry <name> [options]  remove only the entry from the installed-programs list
   rid leftovers [--json]           leftovers of programs that are gone, whole PC (changes nothing)
+  rid suggestions [--json]         everything that looks like it could go, with why (changes nothing)
   rid history [--json]             removals that can still be undone
   rid startup [--json]             programs that start with Windows
   rid update [--json]              packages a package manager can update
@@ -113,6 +114,7 @@ fn main() -> ExitCode {
         ["force-remove", name] => reported(&opts, |out| force_remove(name, &opts, out)),
         ["remove-entry", name] => reported(&opts, |out| remove_entry(name, &opts, out)),
         ["leftovers"] => leftovers(opts.json),
+        ["suggestions"] => suggestions(opts.json),
         ["history"] => history(opts.json),
         ["key", name] => rid_core::names::name_keys(name).pop().map(|key| println!("{key}")).ok_or_else(|| String::from("this name is too generic to file rules under").into()),
         ["trace", command] => trace(command, has("--msi")),
@@ -282,6 +284,24 @@ fn leftovers(json: bool) -> Result<(), Failure> {
         for item in &report.items {
             let mark = if item.certain { 'x' } else { ' ' };
             println!("[{mark}] {}  ({:?}, {} KB)", describe(&item.target), item.reason, item.size_kb);
+        }
+    }
+    for warning in &report.warnings {
+        eprintln!("warning: {warning}");
+    }
+    Ok(())
+}
+
+/// The window's Suggestions page, as a list. It only reads.
+fn suggestions(json: bool) -> Result<(), Failure> {
+    let installed = inventory::list_full();
+    let report = rid_core::suggestions::collect(&installed.apps, &Roots::from_system());
+    if json {
+        print_json(&report);
+    } else {
+        for item in &report.items {
+            let mark = if item.ticked { 'x' } else { ' ' };
+            println!("[{mark}] {:?}: {}  ({} KB) {}", item.group, item.name, item.size_kb, item.location);
         }
     }
     for warning in &report.warnings {

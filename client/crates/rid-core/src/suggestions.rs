@@ -5,14 +5,16 @@
 //! each kind is then removed the same way as from its own page.
 
 use std::collections::{HashMap, HashSet};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 
 use crate::developer_tools::is_developer_tool;
 use crate::inventory::{App, Category};
 use crate::orphans::{self, Orphan};
+use crate::safety::Roots;
 use crate::scan::Target;
-use crate::startup;
+use crate::{last_used, startup};
 
 /// Not opened for this long counts as unused.
 const UNUSED_DAYS: u64 = 180;
@@ -202,6 +204,20 @@ fn startup_suggestion(item: &startup::Item, apps: &[App], usage: &Usage, now: u6
         location: item.command.clone(),
         leftover: None,
     })
+}
+
+#[derive(Serialize, Clone, Debug)]
+pub struct Report {
+    pub items: Vec<Suggestion>,
+    pub warnings: Vec<String>,
+}
+
+/// Reads this computer and lists what could go. Changes nothing.
+pub fn collect(apps: &[App], roots: &Roots) -> Report {
+    let usage = last_used::usage(apps, roots);
+    let leftovers = orphans::scan(apps, roots);
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|since| since.as_secs()).unwrap_or(0);
+    Report { items: build(apps, &usage, &leftovers.items, &startup::list(roots), now), warnings: leftovers.warnings }
 }
 
 /// Everything worth suggesting, by group and then largest first. `now` is seconds since 1970.

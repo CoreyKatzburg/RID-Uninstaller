@@ -1362,21 +1362,11 @@ fn unix_now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|age| age.as_secs()).unwrap_or_default()
 }
 
-#[derive(Serialize)]
-struct SuggestionReport {
-    items: Vec<suggestions::Suggestion>,
-    warnings: Vec<String>,
-}
-
 /// Everything worth suggesting for removal. Only reads; removing goes through the usual commands.
 #[tauri::command(async)]
-fn suggestions_list() -> CmdResult<SuggestionReport> {
+fn suggestions_list() -> CmdResult<suggestions::Report> {
     let installed = inventory::list_full();
-    let roots = Roots::from_system();
-    let usage = last_used::usage(&installed.apps, &roots);
-    let leftovers = orphans::scan(&installed.apps, &roots);
-    let items = suggestions::build(&installed.apps, &usage, &leftovers.items, &startup::list(&roots), unix_now());
-    Ok(SuggestionReport { items, warnings: leftovers.warnings })
+    Ok(suggestions::collect(&installed.apps, &Roots::from_system()))
 }
 
 #[tauri::command(async)]
