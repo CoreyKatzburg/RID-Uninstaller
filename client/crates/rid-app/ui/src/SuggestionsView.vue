@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from "vue";
+import { computed, onMounted, reactive, ref, watch } from "vue";
 import { report } from "./actions";
 import { type Suggestion, type SuggestionGroup, api, formatSize, localMessage, targetText } from "./api";
 import { type MsgKey, t } from "./i18n";
@@ -8,31 +8,49 @@ import RatingReasons from "./RatingReasons.vue";
 import { byId, filter, job, refresh, refreshSuggestions, suggestionChecked, suggestions } from "./store";
 import { agoText } from "./when";
 
-const GROUPS: SuggestionGroup[] = ["apps_and_games", "developer_tools", "big_folders_and_caches", "leftovers", "startup"];
+const GROUPS: SuggestionGroup[] = [
+  "apps_and_games",
+  "developer_tools",
+  "caches_and_temp",
+  "leftovers",
+  "broken",
+  "empty_folders",
+  "game_saves",
+  "drive_folders",
+  "your_files",
+  "app_data",
+  "registry",
+  "startup",
+];
+/** Enough paths to show what a row that stands for many things will remove. */
+const SHOWN_TARGETS = 200;
 
 const selectedId = ref<string | null>(null);
 const removing = ref(false);
 const failures = ref<string[]>([]);
 const confirmDialog = ref<HTMLDialogElement>();
+const collapsed = reactive(new Set<SuggestionGroup>());
 
 const groupName = (group: SuggestionGroup) => t(`sg.${group}` as MsgKey);
 
 function reasonText(item: Suggestion): string {
   switch (item.why) {
     case "not_opened":
+    case "recently_opened":
       return t("why.not_opened", agoText(item.idle_days ?? 0));
     case "no_usage_record":
       return t("why.no_usage_record", agoText(item.installed_days ?? 0));
-    case "not_changed":
-      return t("why.not_changed", agoText(item.idle_days ?? 0));
     case "starts_unopened":
       return item.idle_days == null ? t("why.starts_no_record") : t("why.starts_unopened", agoText(item.idle_days));
-    case "cache":
-      return t("why.cache");
-    default:
+    case "leftover":
       return item.leftover ? t(`or.${item.leftover.reason}` as MsgKey) : t("why.leftover");
+    default:
+      return t(`why.${item.why}` as MsgKey);
   }
 }
+
+/** The line under a name: why it is listed, and whose it may be. */
+const summary = (item: Suggestion) => (item.owner ? `${reasonText(item)} · ${t("sug.owner", item.owner)}` : reasonText(item));
 
 const matches = (item: Suggestion, query: string) =>
   !query || item.name.toLowerCase().includes(query) || item.location.toLowerCase().includes(query);
@@ -42,7 +60,8 @@ const groups = computed(() => {
   return GROUPS.map((group) => {
     const items = suggestions.items.filter((item) => item.group === group && matches(item, query));
     const ticked = items.filter((item) => suggestionChecked.has(item.id)).length;
-    return { group, items, all: items.length > 0 && ticked === items.length, some: ticked > 0 };
+    const sizeKb = items.reduce((sum, item) => sum + item.size_kb, 0);
+    return { group, items, sizeKb, all: items.length > 0 && ticked === items.length, some: ticked > 0 };
   }).filter((entry) => entry.items.length > 0);
 });
 
@@ -51,6 +70,7 @@ const current = computed(() => rows.value.find((item) => item.id === selectedId.
 // Only what is shown is removed, so a tick hidden by the search can never remove anything unseen.
 const chosen = computed(() => rows.value.filter((item) => suggestionChecked.has(item.id)));
 const chosenKb = computed(() => chosen.value.reduce((sum, item) => sum + item.size_kb, 0));
+const currentTargets = computed(() => (current.value?.action.kind === "delete" ? current.value.action.targets : []));
 const totalKb = computed(() => suggestions.items.reduce((sum, item) => sum + item.size_kb, 0));
 
 function toggle(item: Suggestion) {
@@ -67,13 +87,25 @@ function toggleGroup(items: Suggestion[], checked: boolean) {
 
 const rescan = () => refreshSuggestions().catch(report);
 
-function openLocation(item: Suggestion) {
-  if (item.action.kind === "delete" && item.action.target.kind === "dir") return api.openFolder(item.action.target.path).catch(report);
-  if (item.action.kind === "uninstall" && item.location) return api.openFolder(item.location).catch(report);
+/** The one folder a row stands for, if it is a folder that can be opened. */
+function folderOf(item: Suggestion): string | null {
+  if (item.action.kind === "uninstall") return item.location || null;
+  if (item.action.kind !== "delete") return null;
+  const [first] = item.action.targets;
+  if (item.action.targets.length === 1) return first.kind === "dir" ? first.path : null;
+  // A row for many files is located by the folder they are in.
+  return item.action.targets.every((target) => target.kind === "dir" || target.kind === "file") ? item.location : null;
 }
 
-const canOpen = (item: Suggestion) =>
-  (item.action.kind === "delete" && item.action.target.kind === "dir") || (item.action.kind === "uninstall" && !!item.location);
+function openLocation(item: Suggestion) {
+  const folder = folderOf(item);
+  if (folder) api.openFolder(folder).catch(report);
+}
+
+function toggleCollapsed(group: SuggestionGroup) {
+  if (collapsed.has(group)) collapsed.delete(group);
+  else collapsed.add(group);
+}
 
 function askToRemove() {
   if (chosen.value.length && !removing.value) confirmDialog.value?.showModal();
@@ -91,7 +123,7 @@ async function removeChosen() {
   removing.value = true;
   failures.value = [];
   try {
-    const targets = items.flatMap((item) => (item.action.kind === "delete" ? [item.action.target] : []));
+    const targets = items.flatMap((item) => (item.action.kind === "delete" ? item.action.targets : []));
     if (targets.length) {
       const done = await api.removeOrphans(targets, prefs.permanentDelete);
       failures.value.push(...done.log.filter((line) => !line.ok).map((line) => `${targetText(line.target)}: ${localMessage(line.message)}`));
@@ -143,10 +175,14 @@ onMounted(() => {
             @change="toggleGroup(entry.items, ($event.target as HTMLInputElement).checked)"
           />
           <span class="orphan-group-title">{{ groupName(entry.group) }}</span>
+          <span class="trace-size">{{ formatSize(entry.sizeKb) }}</span>
           <span class="count">{{ entry.items.length }}</span>
+          <button type="button" class="link" :aria-expanded="!collapsed.has(entry.group)" @click.prevent="toggleCollapsed(entry.group)">
+            {{ collapsed.has(entry.group) ? t("sug.show") : t("sug.hide") }}
+          </button>
         </label>
         <div
-          v-for="item in entry.items"
+          v-for="item in collapsed.has(entry.group) ? [] : entry.items"
           :key="item.id"
           class="orphan-row"
           :class="{ active: item.id === selectedId, ticked: suggestionChecked.has(item.id) }"
@@ -161,7 +197,7 @@ onMounted(() => {
               <span v-if="item.leftover?.documents" class="chip warn">{{ t("wiz.documents", item.leftover.documents) }}</span>
               <span class="trace-size">{{ formatSize(item.size_kb) }}</span>
             </div>
-            <div class="orphan-path" :title="item.location">{{ reasonText(item) }}</div>
+            <div class="orphan-path" :title="item.location">{{ summary(item) }}</div>
           </div>
         </div>
       </div>
@@ -178,6 +214,8 @@ onMounted(() => {
           </button>
         </div>
         <p v-if="suggestions.scanned" class="note">{{ t("sug.total", suggestions.items.length, formatSize(totalKb) || "0 KB") }}</p>
+        <p v-if="chosen.length" class="note">{{ t("sug.selected", chosen.length, formatSize(chosenKb) || "0 KB") }}</p>
+        <p v-if="chosen.length && !prefs.permanentDelete" class="note">{{ t("sug.spaceNote") }}</p>
         <p v-if="suggestions.warnings.length" class="notice" :title="suggestions.warnings.join('\n')">
           {{ t("status.warnings", suggestions.warnings.length) }}
         </p>
@@ -194,7 +232,7 @@ onMounted(() => {
           </div>
           <dl class="props">
             <dt>{{ t("sug.why") }}</dt>
-            <dd>{{ reasonText(current) }}</dd>
+            <dd>{{ summary(current) }}</dd>
             <template v-if="current.installed_days != null">
               <dt>{{ t("col.date") }}</dt>
               <dd>{{ agoText(current.installed_days) }}</dd>
@@ -209,8 +247,14 @@ onMounted(() => {
           <p v-else-if="current.why === 'cache'" class="note">{{ t("or.cacheNote") }}</p>
           <p v-else-if="current.why === 'starts_unopened'" class="note">{{ t("sug.startupNote") }}</p>
           <RatingReasons v-if="current.leftover" :confidence="current.leftover.confidence" />
-          <button v-if="canOpen(current)" type="button" class="link" @click="openLocation(current)">{{ current.location }}</button>
+          <button v-if="folderOf(current)" type="button" class="link" @click="openLocation(current)">{{ current.location }}</button>
           <p v-else class="command">{{ current.location }}</p>
+          <template v-if="currentTargets.length > 1">
+            <p class="note">{{ t("sug.contains", currentTargets.length) }}</p>
+            <ul class="confirm-list">
+              <li v-for="target in currentTargets.slice(0, SHOWN_TARGETS)" :key="targetText(target)">{{ targetText(target) }}</li>
+            </ul>
+          </template>
         </template>
         <p v-else class="empty">{{ t("panel.none") }}</p>
       </div>

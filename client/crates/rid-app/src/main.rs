@@ -352,6 +352,7 @@ fn ai_ask(state: State, question: Question, lang: String) -> CmdResult<ai::Answe
                 Target::RegValue { key, name } => (format!("{key} -> {name}"), "registry value"),
                 Target::Service { name } => (name.clone(), "service"),
                 Target::Task { path } => (path.clone(), "scheduled task"),
+                Target::PathEntry { entry, .. } => (entry.clone(), "PATH entry"),
             };
             ("leftover", facts::leftover(&name, &item, kind, evidence, *size_kb, *documents))
         }

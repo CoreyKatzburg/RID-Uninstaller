@@ -17,7 +17,7 @@ use winreg::{RegKey, RegValue};
 use crate::paths::Scope;
 use crate::safety::{self, Roots, norm, within};
 use crate::scan::Target;
-use crate::{elevation, paths, tasks, usage};
+use crate::{elevation, paths, sweep, tasks, usage};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const QUARANTINE: &str = "RidQuarantine";
@@ -32,6 +32,8 @@ enum Stored {
     Service { name: String, file: String },
     /// `file` is the task's XML export, kept next to the manifest.
     Task { path: String, file: String },
+    /// A folder taken out of the PATH list in `key`.
+    PathEntry { key: String, entry: String },
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -106,7 +108,7 @@ pub fn scope_of(target: &Target, roots: &Roots) -> Scope {
     };
     match target {
         Target::Dir { path } | Target::File { path } if in_profile(path) => Scope::User,
-        Target::RegKey { key } | Target::RegValue { key, .. } if hive_of(key) == Some(Scope::User) => Scope::User,
+        Target::RegKey { key } | Target::RegValue { key, .. } | Target::PathEntry { key, .. } if hive_of(key) == Some(Scope::User) => Scope::User,
         _ => Scope::Machine,
     }
 }
@@ -409,6 +411,18 @@ impl Removal<'_> {
         Ok("saved and deleted".into())
     }
 
+    /// Takes a folder that is gone or empty out of a PATH list. The entry is recorded, so it can be put back.
+    fn path_entry(&mut self, key: &str, entry: &str) -> io::Result<String> {
+        if sweep::dead_path_entry(entry).is_none() {
+            return Err(io::Error::other("the folder has files in it, so its entry is kept"));
+        }
+        let list = read_path_list(key)?;
+        let Some(shorter) = sweep::without_path_entry(&list.text, entry) else { return Ok("already gone".into()) };
+        list.write(&shorter)?;
+        self.items.push(Stored::PathEntry { key: key.into(), entry: entry.into() });
+        Ok("saved and taken out".into())
+    }
+
     fn service(&mut self, name: &str) -> io::Result<String> {
         if name.is_empty() || !name.chars().all(|c| c.is_alphanumeric() || " ._-".contains(c)) {
             return Err(io::Error::other("not a service name"));
@@ -449,6 +463,34 @@ impl Removal<'_> {
         self.items.push(Stored::Task { path: path.into(), file });
         Ok("exported and deleted".into())
     }
+}
+
+/// A PATH list as it is stored in the registry.
+struct PathList {
+    environment: RegKey,
+    text: String,
+    /// The stored value, kept so that writing it back leaves its type alone: `%VARIABLES%` only expand in one.
+    value: RegValue<'static>,
+}
+
+impl PathList {
+    fn write(self, text: &str) -> io::Result<()> {
+        let bytes: Vec<u8> = text.encode_utf16().chain(std::iter::once(0)).flat_map(u16::to_le_bytes).collect();
+        self.environment.set_raw_value("Path", &RegValue { vtype: self.value.vtype, bytes: bytes.into() })
+    }
+}
+
+/// Only the two environment keys may be written.
+fn read_path_list(key: &str) -> io::Result<PathList> {
+    if !sweep::ENVIRONMENT_KEYS.iter().any(|allowed| allowed.eq_ignore_ascii_case(key)) {
+        return Err(io::Error::other(safety::Denied::Protected));
+    }
+    let (root, path) = split_key(key)?;
+    let environment = root.open_subkey_with_flags(&path, KEY_ALL_ACCESS | KEY_WOW64_64KEY)?;
+    let text: String = environment.get_value("Path")?;
+    let stored = environment.get_raw_value("Path")?;
+    let value = RegValue { vtype: stored.vtype, bytes: stored.bytes.into_owned().into() };
+    Ok(PathList { environment, text, value })
 }
 
 /// Removes `targets`, each re-checked against the safety rules. `other_programs` are the
@@ -498,6 +540,7 @@ pub fn remove_in(scope: Scope, label: &str, targets: &[Target], roots: &Roots, o
                 Target::RegValue { key, name } => removal.reg_value(key, name),
                 Target::Service { name } => removal.service(name),
                 Target::Task { path } => removal.task(path),
+                Target::PathEntry { key, entry } => removal.path_entry(key, entry),
             }
         };
         let (ok, message) = match result {
@@ -641,6 +684,19 @@ pub fn restore(id: &str) -> io::Result<Vec<String>> {
                 run("schtasks.exe", &["/Create", "/TN", path.trim_start_matches('\\'), "/XML", &dir.join(file).to_string_lossy(), "/F"])
             }),
             Stored::Task { .. } => Err(io::Error::other("scheduled tasks are restored with administrator rights")),
+            Stored::PathEntry { key, entry } => {
+                if store == Store::User && hive_of(key) != Some(Scope::User) {
+                    Err(io::Error::other("the record names a key outside your registry"))
+                } else {
+                    read_path_list(key).and_then(|list| {
+                        if list.text.split(';').any(|part| part.trim().eq_ignore_ascii_case(entry)) {
+                            return Ok(());
+                        }
+                        let longer = format!("{};{entry}", list.text.trim_end_matches(';'));
+                        list.write(&longer)
+                    })
+                }
+            }
             Stored::RegValue { key, name, vtype, data } => {
                 if store == Store::User && hive_of(key) != Some(Scope::User) {
                     Err(io::Error::other("the record names a key outside your registry"))
@@ -659,6 +715,7 @@ pub fn restore(id: &str) -> io::Result<Vec<String>> {
                 Stored::RegValue { key, name, .. } => format!("{key} -> {name}"),
                 Stored::Service { name, .. } => format!("service {name}"),
                 Stored::Task { path, .. } => format!("task {path}"),
+                Stored::PathEntry { entry, .. } => format!("PATH entry {entry}"),
             };
             problems.push(format!("{what}: {e}"));
             remaining.push(item.clone());

@@ -309,7 +309,8 @@ export type Target =
   | { kind: "reg_key"; key: string }
   | { kind: "reg_value"; key: string; name: string }
   | { kind: "service"; name: string }
-  | { kind: "task"; path: string };
+  | { kind: "task"; path: string }
+  | { kind: "path_entry"; key: string; entry: string };
 
 export type Evidence =
   | "install_location"
@@ -374,16 +375,54 @@ export interface Confidence {
   clues: { signal: string; points: number }[];
 }
 
-export type SuggestionGroup = "apps_and_games" | "developer_tools" | "big_folders_and_caches" | "leftovers" | "startup";
+export type SuggestionGroup =
+  | "apps_and_games"
+  | "developer_tools"
+  | "caches_and_temp"
+  | "leftovers"
+  | "broken"
+  | "empty_folders"
+  | "game_saves"
+  | "drive_folders"
+  | "your_files"
+  | "app_data"
+  | "registry"
+  | "startup";
+
+export type SuggestionReason =
+  | "not_opened"
+  | "no_usage_record"
+  | "recently_opened"
+  | "running"
+  | "installed"
+  | "supporting"
+  | "cache"
+  | "leftover"
+  | "broken_path"
+  | "broken_shortcut"
+  | "task_script"
+  | "empty_folder"
+  | "extra_copy"
+  | "anti_cheat"
+  | "game_save"
+  | "personal"
+  | "loose_files"
+  | "stray_file"
+  | "app_data"
+  | "drive_folder"
+  | "drive_program"
+  | "next_to_program"
+  | "starts_unopened"
+  | "switched_off";
 
 export interface Suggestion {
   id: string;
   group: SuggestionGroup;
   name: string;
-  why: "not_opened" | "no_usage_record" | "cache" | "not_changed" | "leftover" | "starts_unopened";
+  why: SuggestionReason;
   action:
     | { kind: "uninstall"; app_id: string }
-    | { kind: "delete"; target: Target }
+    | { kind: "delete"; targets: Target[] }
     | { kind: "turn_off_startup"; source: StartupSource; name: string };
   size_kb: number;
   ticked: boolean;
@@ -391,6 +430,8 @@ export interface Suggestion {
   installed_days: number | null;
   location: string;
   leftover: Orphan | null;
+  /** An installed program whose name it shares. */
+  owner: string | null;
 }
 
 export interface Orphan {
@@ -559,6 +600,7 @@ export function targetText(t: Target): string {
   if (t.kind === "reg_key") return t.key;
   if (t.kind === "reg_value") return `${t.key} → ${t.name}`;
   if (t.kind === "task") return t.path;
+  if (t.kind === "path_entry") return t.entry;
   return t.name;
 }
 

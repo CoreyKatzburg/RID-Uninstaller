@@ -41,6 +41,7 @@ pub mod shell;
 pub mod sources;
 pub mod startup;
 pub mod suggestions;
+pub mod sweep;
 pub mod tasks;
 pub mod trace;
 pub mod traced;

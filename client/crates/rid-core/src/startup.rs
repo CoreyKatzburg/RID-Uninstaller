@@ -280,20 +280,22 @@ pub fn set_enabled(source: Source, name: &str, enabled: bool, roots: &Roots) -> 
     }
 }
 
+/// The registry value or Startup-folder file behind an entry. Tasks and Store apps have neither.
+pub(crate) fn removal_target(source: Source, name: &str, roots: &Roots) -> Option<Target> {
+    if let Some((hive_name, key, _)) = source.registry() {
+        return Some(Target::RegValue { key: format!(r"{hive_name}\{key}"), name: name.into() });
+    }
+    let (_, dir) = source.folder(roots)?;
+    (!name.contains(['\\', '/'])).then(|| Target::File { path: dir.join(name).to_string_lossy().into_owned() })
+}
+
 /// Deletes a startup entry. Registry values and Startup-folder files go to quarantine and can
 /// be restored; scheduled tasks are deleted for good. Store app tasks cannot be deleted.
 pub fn delete(source: Source, name: &str, roots: &Roots) -> io::Result<()> {
-    let target = if let Some((hive_name, key, _)) = source.registry() {
-        Target::RegValue { key: format!(r"{hive_name}\{key}"), name: name.into() }
-    } else if let Some((_, dir)) = source.folder(roots) {
-        if name.contains(['\\', '/']) {
-            return Err(io::Error::other("not a file name"));
-        }
-        Target::File { path: dir.join(name).to_string_lossy().into_owned() }
-    } else if source == Source::Task {
-        return tasks::delete(name);
-    } else {
-        return Err(io::Error::other("a Store app's startup task can only be disabled"));
+    let target = match removal_target(source, name, roots) {
+        Some(target) => target,
+        None if source == Source::Task => return tasks::delete(name),
+        None => return Err(io::Error::other("a Store app's startup task can only be disabled")),
     };
     let scope = ops::scope_of(&target, roots);
     let report = ops::remove_in(scope, &format!("Startup: {name}"), &[target], roots, &[], &[])?;

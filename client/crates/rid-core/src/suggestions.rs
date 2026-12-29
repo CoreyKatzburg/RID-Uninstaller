@@ -5,6 +5,7 @@
 //! each kind is then removed the same way as from its own page.
 
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
@@ -14,24 +15,29 @@ use crate::inventory::{App, Category};
 use crate::orphans::{self, Orphan};
 use crate::safety::Roots;
 use crate::scan::Target;
-use crate::{last_used, startup};
+use crate::{last_used, startup, sweep};
 
 /// Not opened for this long counts as unused.
 const UNUSED_DAYS: u64 = 180;
-/// A folder or cache is worth pointing out from this size on.
-const BIG_CACHE_KB: u64 = 100 * 1024;
-const BIG_FOLDER_KB: u64 = 500 * 1024;
 
 /// Pieces other programs need, which nobody opens by hand.
 const SUPPORTING_SOFTWARE: [&str; 7] = ["redistributable", "runtime", "driver", "webview2", "framework", "sdk", "rid uninstaller"];
 
+/// The headings of the list, in the order they are shown.
 #[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "snake_case")]
 pub enum Group {
     AppsAndGames,
     DeveloperTools,
-    BigFoldersAndCaches,
+    CachesAndTemp,
     Leftovers,
+    Broken,
+    EmptyFolders,
+    GameSaves,
+    DriveFolders,
+    YourFiles,
+    AppData,
+    Registry,
     Startup,
 }
 
@@ -42,13 +48,41 @@ pub enum Why {
     NotOpened,
     /// Nothing was ever recorded. It may well be in use.
     NoUsageRecord,
-    /// A cache its tool builds again when needed.
+    /// Opened in the last few months.
+    RecentlyOpened,
+    /// Something in it is running now.
+    Running,
+    /// Installed recently, with no record of use yet.
+    Installed,
+    /// A runtime, driver or other piece that other programs may need.
+    Supporting,
+    /// A cache or temporary files that are built again when needed.
     Cache,
-    /// Large, owned by no installed program, and unchanged for months.
-    NotChanged,
     Leftover,
+    /// A PATH entry, shortcut or task that points at something which is not there.
+    BrokenPath,
+    BrokenShortcut,
+    TaskScript,
+    EmptyFolder,
+    /// Another version of something of which one is in use.
+    ExtraCopy,
+    /// Added by a game to stop cheating; it stays after the game is removed.
+    AntiCheat,
+    GameSave,
+    /// The user's own file or folder.
+    Personal,
+    LooseFiles,
+    StrayFile,
+    /// A program's data folder.
+    AppData,
+    DriveFolder,
+    /// A folder with programs in it that Windows has no uninstall entry for.
+    DriveProgram,
+    NextToProgram,
     /// Starts with Windows, and there is no recent record of the user opening it.
     StartsUnopened,
+    /// A startup entry that has already been switched off.
+    SwitchedOff,
 }
 
 /// How a suggestion is removed.
@@ -56,7 +90,7 @@ pub enum Why {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Action {
     Uninstall { app_id: String },
-    Delete { target: Target },
+    Delete { targets: Vec<Target> },
     TurnOffStartup { source: startup::Source, name: String },
 }
 
@@ -77,6 +111,8 @@ pub struct Suggestion {
     pub location: String,
     /// Why the whole-computer scan offered it, for leftovers and folders.
     pub leftover: Option<Orphan>,
+    /// An installed program whose name it shares, so it may belong to that program.
+    pub owner: Option<String>,
 }
 
 /// What is known about use, as `last_used` reports it: times in seconds since 1970, by program id.
@@ -112,18 +148,25 @@ fn is_supporting_software(app: &App) -> bool {
     matches!(app.category, Category::System | Category::Hidden) || SUPPORTING_SOFTWARE.iter().any(|word| name.contains(word))
 }
 
+/// Every program the user could uninstall. Only long unused ones start ticked.
 fn program_suggestion(app: &App, usage: &Usage, now: u64) -> Option<Suggestion> {
-    if is_supporting_software(app) || app.parent.is_some() || usage.running.contains(&app.id) {
+    // Parts of Windows and updates of other programs are not programs of their own.
+    if matches!(app.category, Category::System | Category::Hidden) || app.parent.is_some() {
         return None;
     }
     let installed_days = app.install_date.as_deref().and_then(|date| days_since_date(date, now));
     let idle_days = usage.opened.get(&app.id).map(|&when| days_between(when, now));
-    let why = match idle_days {
-        Some(days) if days >= UNUSED_DAYS => Why::NotOpened,
-        Some(_) => return None,
-        // Without a record, only something that has been around a long while is worth a look.
-        None if installed_days.is_some_and(|days| days >= UNUSED_DAYS) => Why::NoUsageRecord,
-        None => return None,
+    let why = if is_supporting_software(app) {
+        Why::Supporting
+    } else if usage.running.contains(&app.id) {
+        Why::Running
+    } else {
+        match idle_days {
+            Some(days) if days >= UNUSED_DAYS => Why::NotOpened,
+            Some(_) => Why::RecentlyOpened,
+            None if installed_days.is_some_and(|days| days >= UNUSED_DAYS) => Why::NoUsageRecord,
+            None => Why::Installed,
+        }
     };
     Some(Suggestion {
         id: format!("app:{}", app.id),
@@ -137,50 +180,58 @@ fn program_suggestion(app: &App, usage: &Usage, now: u64) -> Option<Suggestion> 
         installed_days,
         location: app.install_location.clone(),
         leftover: None,
+        owner: None,
     })
 }
 
-fn leftover_suggestion(item: &Orphan, now: u64) -> Option<Suggestion> {
+/// Every leftover the scan found. Those it is not sure of start unticked.
+fn leftover_suggestion(item: &Orphan, now: u64) -> Suggestion {
+    use orphans::Category as Kind;
     let idle_days = item.last_modified.as_deref().and_then(|date| days_since_date(date, now));
-    let is_folder = matches!(item.target, Target::Dir { .. });
-    let (group, why) = if item.category == orphans::Category::DevCache {
-        if item.size_kb < BIG_CACHE_KB {
-            return None;
-        }
-        (Group::BigFoldersAndCaches, Why::Cache)
-    } else if is_folder && item.size_kb >= BIG_FOLDER_KB && idle_days.is_some_and(|days| days >= UNUSED_DAYS) {
-        (Group::BigFoldersAndCaches, Why::NotChanged)
-    } else if item.certain {
-        (Group::Leftovers, Why::Leftover)
-    } else {
-        return None;
+    let (group, why) = match item.category {
+        Kind::DevCache => (Group::CachesAndTemp, Why::Cache),
+        _ if item.reason == orphans::Reason::FolderEmpty => (Group::EmptyFolders, Why::EmptyFolder),
+        Kind::Shortcut | Kind::Startup | Kind::Task | Kind::Service | Kind::UninstallEntry => (Group::Broken, Why::Leftover),
+        Kind::Registry => (Group::Registry, Why::Leftover),
+        Kind::Folder | Kind::UserFolder | Kind::StoreData | Kind::Steam | Kind::MsiCache => (Group::Leftovers, Why::Leftover),
     };
     let location = match &item.target {
         Target::Dir { path } | Target::File { path } => path.clone(),
         Target::RegKey { key } | Target::RegValue { key, .. } => key.clone(),
         Target::Service { name } => name.clone(),
         Target::Task { path } => path.clone(),
+        Target::PathEntry { entry, .. } => entry.clone(),
     };
-    Some(Suggestion {
+    // A broken list entry or service of a Windows piece or runtime: the thing itself may well be in use.
+    let label = item.label.to_lowercase();
+    let may_be_needed = matches!(item.category, Kind::UninstallEntry | Kind::Service)
+        && (label.starts_with("microsoft")
+            || label.starts_with("windows")
+            || label.contains("prerequisites")
+            || SUPPORTING_SOFTWARE.iter().any(|word| label.contains(word)));
+    Suggestion {
         id: format!("leftover:{}", item.id),
         group,
         name: item.label.clone(),
         why,
-        action: Action::Delete { target: item.target.clone() },
+        action: Action::Delete { targets: vec![item.target.clone()] },
         size_kb: item.size_kb,
-        ticked: item.certain,
+        // A cache is built again when needed, so it can go whoever made it.
+        ticked: (item.certain && !may_be_needed) || why == Why::Cache,
         idle_days,
         installed_days: None,
         location,
         leftover: Some(item.clone()),
-    })
+        owner: None,
+    }
 }
 
 /// A startup entry whose program the user has not been seen to open lately.
 fn startup_suggestion(item: &startup::Item, apps: &[App], usage: &Usage, now: u64) -> Option<Suggestion> {
     let exe = crate::safety::norm(std::path::Path::new(&item.exe))?;
     let enabled = matches!(item.status, startup::Status::Running | startup::Status::NotRunning);
-    if !enabled || !item.can_disable || item.company.to_lowercase().contains("microsoft") {
+    // What Windows starts from its own folder is part of Windows.
+    if !enabled || !item.can_disable || exe.get(2..).is_some_and(|below_drive| below_drive.starts_with(r"\windows\")) {
         return None;
     }
     let owner = apps.iter().find(|app| {
@@ -203,6 +254,29 @@ fn startup_suggestion(item: &startup::Item, apps: &[App], usage: &Usage, now: u6
         installed_days: None,
         location: item.command.clone(),
         leftover: None,
+        owner: None,
+    })
+}
+
+/// An entry that no longer starts anything because it was switched off. Removing it only tidies up.
+fn switched_off_suggestion(item: &startup::Item, roots: &Roots) -> Option<Suggestion> {
+    if !matches!(item.status, startup::Status::Disabled) {
+        return None;
+    }
+    let target = startup::removal_target(item.source, &item.name, roots)?;
+    Some(Suggestion {
+        id: format!("switched-off:{:?}:{}", item.source, item.name),
+        group: Group::Startup,
+        name: item.title.clone(),
+        why: Why::SwitchedOff,
+        action: Action::Delete { targets: vec![target] },
+        size_kb: 0,
+        ticked: false,
+        idle_days: None,
+        installed_days: None,
+        location: item.command.clone(),
+        leftover: None,
+        owner: None,
     })
 }
 
@@ -217,7 +291,20 @@ pub fn collect(apps: &[App], roots: &Roots) -> Report {
     let usage = last_used::usage(apps, roots);
     let leftovers = orphans::scan(apps, roots);
     let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|since| since.as_secs()).unwrap_or(0);
-    Report { items: build(apps, &usage, &leftovers.items, &startup::list(roots), now), warnings: leftovers.warnings }
+    let startups = startup::list(roots);
+    let mut items = build(apps, &usage, &leftovers.items, &startups, now);
+    items.extend(startups.iter().filter_map(|item| switched_off_suggestion(item, roots)));
+    let already_listed: Vec<PathBuf> = leftovers
+        .items
+        .iter()
+        .filter_map(|item| match &item.target {
+            Target::Dir { path } | Target::File { path } => Some(PathBuf::from(path)),
+            _ => None,
+        })
+        .collect();
+    items.extend(sweep::sweep(apps, roots, &already_listed, &sweep::fixed_drives(), now));
+    sort(&mut items);
+    Report { items, warnings: leftovers.warnings }
 }
 
 /// Everything worth suggesting, by group and then largest first. `now` is seconds since 1970.
@@ -225,13 +312,18 @@ pub fn build(apps: &[App], usage: &Usage, leftovers: &[Orphan], startups: &[star
     let mut suggestions: Vec<Suggestion> = apps
         .iter()
         .filter_map(|app| program_suggestion(app, usage, now))
-        .chain(leftovers.iter().filter_map(|item| leftover_suggestion(item, now)))
+        .chain(leftovers.iter().map(|item| leftover_suggestion(item, now)))
         .chain(startups.iter().filter_map(|item| startup_suggestion(item, apps, usage, now)))
         .collect();
+    sort(&mut suggestions);
+    suggestions
+}
+
+/// By group, then ticked rows, then largest first.
+fn sort(suggestions: &mut [Suggestion]) {
     suggestions.sort_by(|first, second| {
         first.group.cmp(&second.group).then(second.ticked.cmp(&first.ticked)).then(second.size_kb.cmp(&first.size_kb))
     });
-    suggestions
 }
 
 #[cfg(test)]
@@ -247,7 +339,7 @@ mod tests {
     }
 
     #[test]
-    fn only_long_unused_programs_are_ticked_and_missing_records_are_not() {
+    fn every_program_is_listed_but_only_long_unused_ones_are_ticked() {
         let apps = [
             app("old", "Old Editor", 500),
             app("new", "Daily Editor", 500),
@@ -261,16 +353,23 @@ mod tests {
             running: HashSet::new(),
         };
         let found = build(&apps, &usage, &[], &[], NOW);
-        let summary: Vec<(&str, Why, bool)> = found.iter().map(|item| (item.name.as_str(), item.why, item.ticked)).collect();
-        assert_eq!(summary, [("Old Editor", Why::NotOpened, true), ("Quiet Tool", Why::NoUsageRecord, false), ("thing", Why::NoUsageRecord, false)]);
-        assert_eq!(found[2].group, Group::DeveloperTools);
-        assert_eq!(found[0].idle_days, Some(300));
+        let summary: HashMap<&str, (Why, bool)> = found.iter().map(|item| (item.name.as_str(), (item.why, item.ticked))).collect();
+        assert_eq!(summary.len(), 6);
+        assert_eq!(summary["Old Editor"], (Why::NotOpened, true));
+        assert_eq!(summary["Daily Editor"], (Why::RecentlyOpened, false));
+        assert_eq!(summary["Quiet Tool"], (Why::NoUsageRecord, false));
+        assert_eq!(summary["Just Installed"], (Why::Installed, false));
+        assert_eq!(summary["Some Runtime"], (Why::Supporting, false));
+        assert_eq!(found.last().map(|item| (item.name.as_str(), item.group)), Some(("thing", Group::DeveloperTools)));
     }
 
     #[test]
-    fn a_running_program_is_in_use() {
+    fn a_running_program_is_not_ticked_and_parts_of_windows_are_left_out() {
         let usage = Usage { opened: HashMap::new(), running: HashSet::from(["app".to_string()]) };
-        assert!(build(&[app("app", "Running Now", 500)], &usage, &[], &[], NOW).is_empty());
+        let mut hidden = app("piece", "Windows Piece", 500);
+        hidden.category = Category::Hidden;
+        let found = build(&[app("app", "Running Now", 500), hidden], &usage, &[], &[], NOW);
+        assert_eq!(found.iter().map(|item| (item.why, item.ticked)).collect::<Vec<_>>(), [(Why::Running, false)]);
     }
 
     #[test]

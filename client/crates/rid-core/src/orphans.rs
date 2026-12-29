@@ -136,14 +136,14 @@ struct Structural {
 }
 
 #[derive(Default)]
-struct FolderStats {
-    bytes: u64,
-    documents: u32,
-    newest: Option<u64>,
-    contains_executable: bool,
-    entries: u64,
-    files: u64,
-    readable: bool,
+pub(crate) struct FolderStats {
+    pub(crate) bytes: u64,
+    pub(crate) documents: u32,
+    pub(crate) newest: Option<u64>,
+    pub(crate) contains_executable: bool,
+    pub(crate) entries: u64,
+    pub(crate) files: u64,
+    pub(crate) readable: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -390,6 +390,7 @@ fn target_id(target: &Target) -> String {
         Target::RegValue { key, name } => format!("reg_value|{}|{}", key.to_ascii_lowercase(), name.to_ascii_lowercase()),
         Target::Service { name } => format!("service|{}", name.to_ascii_lowercase()),
         Target::Task { path } => format!("task|{}", path.to_ascii_lowercase()),
+        Target::PathEntry { key, entry } => format!("path_entry|{}|{}", key.to_ascii_lowercase(), entry.to_ascii_lowercase()),
     }
 }
 
@@ -420,7 +421,7 @@ fn token_usable(s: &str) -> bool {
     n >= 3 || (n >= 2 && s.chars().any(|c| !c.is_ascii()))
 }
 
-fn words(text: &str) -> HashSet<String> {
+pub(crate) fn words(text: &str) -> HashSet<String> {
     text.split(|c: char| !c.is_alphanumeric())
         .map(|s| s.to_lowercase())
         .filter(|s| token_usable(s) && !GENERIC_WORDS.contains(&s.as_str()))
@@ -500,7 +501,7 @@ fn warn(warnings: &mut Vec<String>, message: String) {
     }
 }
 
-fn inspect_folder(path: &Path) -> Option<FolderStats> {
+pub(crate) fn inspect_folder(path: &Path) -> Option<FolderStats> {
     let root_meta = fs::symlink_metadata(path).ok()?;
     if !root_meta.is_dir() || is_reparse(&root_meta) {
         return None;

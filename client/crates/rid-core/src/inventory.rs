@@ -270,12 +270,14 @@ fn registry_app(key: &RegKey, hive: &str, key_name: &str, is_32bit: bool) -> Opt
     };
     let url = [text("URLInfoAbout"), text("HelpLink")].into_iter().find(|u| !u.is_empty()).unwrap_or_default();
 
+    let category = if is_windows_update(&name) { Category::System } else { classify(flag("SystemComponent"), &parent_key, &text("ReleaseType")) };
+
     Some(App {
         id: format!("{hive}:{bits}:{key_name}"),
         name,
         version: text("DisplayVersion"),
         publisher: text("Publisher"),
-        category: classify(flag("SystemComponent"), &parent_key, &text("ReleaseType")),
+        category,
         // "OperatingSystem" marks a Windows update, which has no parent entry in the list.
         parent: (!parent_key.is_empty() && parent_key != "OperatingSystem")
             .then(|| format!("{hive}:{bits}:{parent_key}")),
@@ -323,6 +325,24 @@ fn is_stale(uninstall_string: &str, install_location: &str) -> bool {
     let Some(uninstaller) = cmdline::exe_of(uninstall_string).map(Path::new) else { return false };
     // Bare names like "MsiExec.exe" are found through the search path, not at a fixed place.
     uninstaller.is_absolute() && !uninstaller.exists() && (install_location.is_empty() || !Path::new(install_location).exists())
+}
+
+/// Store packages that are part of Windows: nobody uninstalls them, and removing some breaks other things.
+const WINDOWS_PACKAGES: [&str; 17] = [
+    "microsoft.winappruntime", "microsoftcorporationii.winappruntime", "microsoft.windowsappruntime", "microsoft.winget.",
+    "microsoft.heifimageextension", "microsoft.hevcvideoextension", "microsoft.av1videoextension", "microsoft.vp9videoextensions",
+    "microsoft.webpimageextension", "microsoft.webmediaextensions", "microsoft.rawimageextension", "microsoft.mpeg2videoextension",
+    "microsoft.windowsstore", "microsoft.storepurchaseapp", "microsoft.desktopappinstaller", "microsoft.microsoftedge", "microsoft.sechealthui",
+];
+
+fn is_windows_piece(package_name: &str) -> bool {
+    let name = package_name.to_lowercase();
+    WINDOWS_PACKAGES.iter().any(|prefix| name.starts_with(prefix))
+}
+
+/// Updates to Windows itself that are listed as if they were programs.
+fn is_windows_update(name: &str) -> bool {
+    (name.starts_with("Update for ") && name.contains("(KB")) || name == "Microsoft Update Health Tools"
 }
 
 // shortcut: the semantics of Windows' own Add/Remove Programs, refine when real entries show a need.
@@ -376,7 +396,7 @@ fn appx_app(pkg: &Package) -> windows::core::Result<Option<App>> {
         },
         version: format!("{}.{}.{}.{}", v.Major, v.Minor, v.Build, v.Revision),
         publisher: text(pkg.PublisherDisplayName()),
-        category: Category::Store,
+        category: if is_windows_piece(&id.Name()?.to_string()) { Category::Hidden } else { Category::Store },
         parent: None,
         install_date: pkg.InstalledDate().ok().map(|t| date_from_filetime_ticks(t.UniversalTime)),
         size_kb: None,
