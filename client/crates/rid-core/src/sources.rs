@@ -1,5 +1,5 @@
-//! Programs that are not in the Windows installed-programs list: Steam games and packages
-//! installed with Scoop or Chocolatey.
+//! Programs that are not in the Windows installed-programs list: Steam games, packages
+//! installed with Scoop or Chocolatey, and developer tools (see `developer_tools`).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -219,9 +219,11 @@ pub fn list() -> Vec<App> {
     std::thread::scope(|s| {
         let scoop = s.spawn(scoop);
         let chocolatey = s.spawn(chocolatey);
+        let developer_tools = s.spawn(crate::developer_tools::list);
         let mut apps = steam();
         apps.extend(scoop.join().unwrap_or_default());
         apps.extend(chocolatey.join().unwrap_or_default());
+        apps.extend(developer_tools.join().unwrap_or_default());
         apps
     })
 }

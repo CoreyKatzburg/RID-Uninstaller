@@ -14,7 +14,7 @@ use rid_core::scan::{self, Leftover, Target};
 use rid_core::paths::Scope;
 use rid_core::worker::{self, Job};
 use rid_core::proxy::Route;
-use rid_core::{ai, classes, downloads, dropfiles, elevation, facts, icons, installer, links, orphans, owner, paths, proxy, rules, secrets, selfupdate, shell, startup, traced, uninstall, unlisted, updates, upgrade};
+use rid_core::{ai, classes, downloads, dropfiles, elevation, facts, icons, installer, last_used, links, orphans, owner, paths, proxy, rules, secrets, selfupdate, shell, startup, suggestions, traced, uninstall, unlisted, updates, upgrade};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tauri::{Emitter, Manager};
@@ -457,9 +457,17 @@ fn updater(app: &tauri::AppHandle) -> CmdResult<tauri_plugin_updater::Updater> {
     app.updater_builder().endpoints(vec![endpoint]).map_err(err)?.on_before_exit(|| {}).build().map_err(err)
 }
 
+/// This build is a personal fork. The project's server only knows the original releases, so taking one
+/// of its updates would replace this build and lose every change made here. Nothing is offered, so
+/// nothing can be downloaded or installed either. `SELF_UPDATE` in `selfUpdate.ts` hides the buttons.
+const SELF_UPDATE: bool = false;
+
 /// The newer release the server offers, if any.
 #[tauri::command]
 async fn check_update(app: tauri::AppHandle) -> CmdResult<Option<Release>> {
+    if !SELF_UPDATE {
+        return Ok(None);
+    }
     let found = updater(&app)?.check().await.map_err(err)?;
     let state = app.state::<AppState>();
     let own = &state.own_update;
@@ -1339,6 +1347,38 @@ fn quarantine_purge_old(state: State, days: Option<u64>) -> usize {
     dropped
 }
 
+/// When each program was last opened, in seconds since 1970. One that is running counts as now; one
+/// without any record is left out.
+#[tauri::command(async)]
+fn last_used_times(state: State) -> CmdResult<HashMap<String, u64>> {
+    let apps = state.apps.lock().map_err(err)?.clone();
+    let mut usage = last_used::usage(&apps, &Roots::from_system());
+    let now = unix_now();
+    usage.opened.extend(usage.running.into_iter().map(|id| (id, now)));
+    Ok(usage.opened)
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|age| age.as_secs()).unwrap_or_default()
+}
+
+#[derive(Serialize)]
+struct SuggestionReport {
+    items: Vec<suggestions::Suggestion>,
+    warnings: Vec<String>,
+}
+
+/// Everything worth suggesting for removal. Only reads; removing goes through the usual commands.
+#[tauri::command(async)]
+fn suggestions_list() -> CmdResult<SuggestionReport> {
+    let installed = inventory::list_full();
+    let roots = Roots::from_system();
+    let usage = last_used::usage(&installed.apps, &roots);
+    let leftovers = orphans::scan(&installed.apps, &roots);
+    let items = suggestions::build(&installed.apps, &usage, &leftovers.items, &startup::list(&roots), unix_now());
+    Ok(SuggestionReport { items, warnings: leftovers.warnings })
+}
+
 #[tauri::command(async)]
 fn startup_list(state: State) -> CmdResult<Vec<startup::Item>> {
     let mut items = startup::list(&Roots::from_system());
@@ -1651,6 +1691,8 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             list_apps,
             msi_locations,
+            last_used_times,
+            suggestions_list,
             identify,
             dir_sizes,
             open_folder,

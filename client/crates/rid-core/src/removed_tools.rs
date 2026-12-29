@@ -22,11 +22,16 @@ struct PackageManager {
 
 impl PackageManager {
     fn is_installed(&self, search_folders: &[PathBuf]) -> bool {
-        let on_search_path = search_folders.iter().any(|folder| {
-            COMMAND_EXTENSIONS.iter().any(|extension| folder.join(format!("{}.{extension}", self.command)).is_file())
-        });
-        on_search_path || self.program_paths.iter().any(|path| path.exists())
+        command_exists(self.command, search_folders) || self.program_paths.iter().any(|path| path.exists())
     }
+}
+
+/// Can `command` be run from one of the folders on the search path?
+pub(crate) fn command_exists(command: &str, search_folders: &[PathBuf]) -> bool {
+    !command.is_empty()
+        && search_folders
+            .iter()
+            .any(|folder| COMMAND_EXTENSIONS.iter().any(|extension| folder.join(format!("{command}.{extension}")).is_file()))
 }
 
 fn known_package_managers(roots: &Roots) -> Vec<PackageManager> {

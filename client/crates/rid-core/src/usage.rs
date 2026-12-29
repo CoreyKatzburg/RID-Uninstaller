@@ -23,7 +23,7 @@ const LISTS: [&str; 8] = [
 ];
 
 /// Some lists write a well-known folder as its identifier: `{6D80...}\App\app.exe`.
-fn spelled_out(path: &str, roots: &Roots) -> String {
+pub(crate) fn spelled_out(path: &str, roots: &Roots) -> String {
     let Some((id, rest)) = path.split_once('\\').filter(|(id, _)| id.starts_with('{')) else { return path.into() };
     let folder = match id.to_ascii_uppercase().as_str() {
         "{6D809377-6AF0-444B-8957-A3773F02200E}" | "{905E63B6-C1BF-494E-B29C-65B732D3D21A}" => roots.program_files.first().cloned(),

@@ -23,13 +23,13 @@ use windows::core::PCWSTR;
 use winreg::RegKey;
 use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_64KEY};
 
+use crate::confidence::{Confidence, Signal};
 use crate::inventory::{App, date_from_unix};
 use crate::safety::{self, Roots, norm, within};
 use crate::scan::{self, Target};
 use crate::{cmdline, links, msi, names, procs, removed_tools, sources, startup, tasks};
 
 const RECENT_SECS: u64 = 30 * 86_400;
-const STALE_SECS: u64 = 90 * 86_400;
 const VERY_STALE_SECS: u64 = 180 * 86_400;
 const MAX_ROOT_CHILDREN: usize = 4000;
 const MAX_VENDOR_CHILDREN: usize = 400;
@@ -54,6 +54,8 @@ pub enum Category {
     Steam,
     MsiCache,
     DevCache,
+    /// Folders in the user's own folder, Documents and the like.
+    UserFolder,
 }
 
 #[derive(Serialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -83,10 +85,10 @@ pub struct Orphan {
     pub label: String,
     pub category: Category,
     pub reason: Reason,
-    /// Selected by default: only structurally broken references qualify.
+    /// Selected by default: rated good or better and holding nobody's documents.
     pub certain: bool,
-    /// 0..=100 confidence that nothing installed or alive owns the item.
-    pub score: u8,
+    /// How sure it is that nothing installed or running owns this, and the reasons.
+    pub confidence: Confidence,
     pub size_kb: u64,
     pub documents: u32,
     /// Newest change under a folder/file, as YYYY-MM-DD.
@@ -113,6 +115,10 @@ enum FolderKind {
     MsiCache,
     DevCache,
     RemovedTool,
+    /// A tool's own folder in the user folder, such as `.codex`.
+    ProfileTool,
+    /// A folder among the user's own files, such as one in Documents.
+    Personal,
 }
 
 struct FolderCandidate {
@@ -127,7 +133,6 @@ struct Structural {
     category: Category,
     reason: Reason,
     related: Option<String>,
-    score: u8,
 }
 
 #[derive(Default)]
@@ -437,7 +442,7 @@ fn is_opaque_name(name: &str) -> bool {
 const EXCLUDED_FOLDERS: &[&str] = &[
     "common files", "windowsapps", "modifiablewindowsapps", "packages", "package cache", "temp", "tmp", "programs",
     "connecteddevicesplatform", "comms", "publishers", "placeholdertilelogofolder", "d3dscache", "virtualstore",
-    "crashdumps", "history", "isolatedstorage", "temporary internet files", "squirreltemp", "elevateddiagnostics",
+    "crashdumps", "history", "isolatedstorage", "temporary internet files", "squirreltemp", "elevateddiagnostics", "inethistory", "toastnotificationmanagercompat",
     "peerdistrepub", "ssh", "usoprivate", "usoshared", "softwaredistribution", "uninstall information",
     "reference assemblies", "msbuild", "dotnet", "windows kits", "windows sidebar", "windows mail", "windows nt",
     "windows photo viewer", "windows media player", "windowspowershell", "powershell", "internet explorer",
@@ -553,57 +558,51 @@ fn inspect_folder(path: &Path) -> Option<FolderStats> {
     Some(stats)
 }
 
-/// The reason, score, default selection and related hint for a folder candidate.
-fn folder_verdict(
-    kind: FolderKind,
-    stats: &FolderStats,
-    now: u64,
-    missing: Option<&str>,
-) -> (Reason, u8, bool, Option<String>) {
+/// Why a folder is offered, what speaks for and against it, and the missing program it points to.
+fn folder_verdict(kind: FolderKind, stats: &FolderStats, now: u64, missing: Option<&str>) -> (Reason, Vec<Signal>, Option<String>) {
     let newest = stats.newest;
     let recent = newest.is_none_or(|t| now.saturating_sub(t) < RECENT_SECS);
-    let stale = newest.is_some_and(|t| now.saturating_sub(t) >= STALE_SECS);
     let very_stale = newest.is_some_and(|t| now.saturating_sub(t) >= VERY_STALE_SECS);
     let empty = stats.entries == 0;
-    match kind {
-        FolderKind::StoreData => {
-            let score = if empty { 90 } else if recent { 65 } else { 80 };
-            (Reason::StoreDataUnregistered, score, false, None)
+    let mut related = None;
+    let (reason, mut signals) = match kind {
+        FolderKind::StoreData => (Reason::StoreDataUnregistered, vec![Signal::StoreAppGone]),
+        FolderKind::Steam => (Reason::SteamFolderUnowned, vec![Signal::NoSteamManifest]),
+        FolderKind::MsiCache => (Reason::MsiCacheOrphan, vec![Signal::UnusedInstallerCache]),
+        // Its tool rebuilds it, so removing it is a choice about space rather than a leftover.
+        FolderKind::DevCache => (Reason::DevCache, vec![Signal::RebuildableCache]),
+        FolderKind::RemovedTool => (Reason::RemovedToolLeftover, vec![Signal::RemovedPackageManager]),
+        FolderKind::General | FolderKind::ProfileTool | FolderKind::Personal if empty => {
+            (Reason::FolderEmpty, vec![Signal::EmptyFolder])
         }
-        FolderKind::Steam => {
-            let score = if empty { 90 } else if recent { 65 } else { 80 };
-            (Reason::SteamFolderUnowned, score, false, None)
-        }
-        FolderKind::MsiCache => (Reason::MsiCacheOrphan, 85, false, None),
-        // A cache is safe to remove in the sense that its tool rebuilds it, but it is never
-        // preselected: the user chooses whether to free the space.
-        FolderKind::DevCache => (Reason::DevCache, 90, false, None),
-        // Offered because its package manager is gone, but it can hold things the user made
-        // (Go keeps source code in its folder), so it is never preselected.
-        FolderKind::RemovedTool => (Reason::RemovedToolLeftover, 75, false, None),
-        FolderKind::General if empty => {
-            let score = if recent { 70 } else { 95 };
-            (Reason::FolderEmpty, score, false, None)
-        }
-        FolderKind::General => {
-            let mut score: i32 = 55;
-            if very_stale {
-                score += 15;
-            } else if stale {
-                score += 10;
-            } else if recent {
-                score -= 20;
-            }
+        FolderKind::General | FolderKind::ProfileTool | FolderKind::Personal => {
+            let mut signals = vec![Signal::NoInstalledOwner];
             if missing.is_some() {
-                score += 15;
+                signals.push(Signal::ProgramThatUsedItIsGone);
+                related = missing.map(str::to_string);
             }
             if stats.contains_executable {
-                score -= 10;
+                signals.push(Signal::ContainsPrograms);
             }
             let reason = if missing.is_some() { Reason::FolderPreviousProgram } else { Reason::FolderNoOwner };
-            (reason, score.clamp(20, 85) as u8, false, missing.map(str::to_string))
+            (reason, signals)
+        }
+    };
+    // A rebuildable cache is written to constantly by design, so its age says nothing.
+    if kind != FolderKind::DevCache {
+        if recent {
+            signals.push(Signal::ChangedRecently);
+        } else if very_stale {
+            signals.push(Signal::Untouched6Months);
         }
     }
+    if kind == FolderKind::Personal {
+        signals.push(Signal::PersonalFolder);
+    }
+    if stats.documents > 0 {
+        signals.push(Signal::HoldsDocuments);
+    }
+    (reason, signals, related)
 }
 
 /// Runs over the folders in parallel; each folder is walked once for size, documents, newest
@@ -635,13 +634,14 @@ fn measure_folders(
                 }
                 let name = leaf_label(&candidate.path);
                 let history = match candidate.kind {
-                    FolderKind::General => {
+                    FolderKind::General | FolderKind::ProfileTool | FolderKind::Personal => {
                         let key = names::key(&name);
                         missing.iter().find(|m| m.stem == key).map(|m| m.path.as_str())
                     }
                     _ => None,
                 };
-                let (reason, score, certain, related) = folder_verdict(candidate.kind, &stats, now, history);
+                let (reason, signals, related) = folder_verdict(candidate.kind, &stats, now, history);
+                let confidence = Confidence::new(&signals);
                 if !stats.readable && stats.entries == 0 {
                     continue;
                 }
@@ -657,10 +657,11 @@ fn measure_folders(
                         FolderKind::MsiCache => Category::MsiCache,
                         FolderKind::DevCache => Category::DevCache,
                         FolderKind::RemovedTool => Category::Folder,
+                        FolderKind::ProfileTool | FolderKind::Personal => Category::UserFolder,
                     },
                     reason,
-                    certain: certain && stats.documents == 0,
-                    score,
+                    certain: confidence.selected_by_default() && stats.documents == 0,
+                    confidence,
                     size_kb: stats.bytes.div_ceil(1024),
                     documents: stats.documents,
                     last_modified: stats.newest.map(date_from_unix),
@@ -712,7 +713,6 @@ fn collect_shortcuts(roots: &Roots, index: &mut Index, raw: &mut Vec<Structural>
                     category: Category::Shortcut,
                     reason: Reason::BrokenShortcut,
                     related: Some(code),
-                    score: 100,
                 });
             }
             continue;
@@ -741,7 +741,6 @@ fn collect_shortcuts(roots: &Roots, index: &mut Index, raw: &mut Vec<Structural>
             category: Category::Shortcut,
             reason: Reason::BrokenShortcut,
             related: Some(target.to_string_lossy().into_owned()),
-            score: 100,
         });
     }
 }
@@ -786,7 +785,6 @@ fn collect_startup(roots: &Roots, index: &mut Index, raw: &mut Vec<Structural>) 
                 category: Category::Startup,
                 reason: Reason::StartupTargetMissing,
                 related: Some(exe),
-                score: 100,
             });
         }
     }
@@ -820,7 +818,6 @@ fn collect_startup(roots: &Roots, index: &mut Index, raw: &mut Vec<Structural>) 
                 category: Category::Startup,
                 reason: Reason::StartupTargetMissing,
                 related: Some(target.to_string_lossy().into_owned()),
-                score: 100,
             });
         }
     }
@@ -857,7 +854,6 @@ fn collect_tasks(roots: &Roots, index: &mut Index, raw: &mut Vec<Structural>, wa
             category: Category::Task,
             reason: Reason::TaskTargetMissing,
             related: Some(exe),
-            score: 100,
         });
     }
 }
@@ -905,7 +901,6 @@ fn collect_services(roots: &Roots, index: &mut Index, raw: &mut Vec<Structural>,
             category: Category::Service,
             reason: Reason::ServiceBinaryMissing,
             related: Some(exe),
-            score: 95,
         });
     }
 }
@@ -994,7 +989,6 @@ fn collect_uninstall_entries(installed: &[App], raw: &mut Vec<Structural>) {
             category: Category::UninstallEntry,
             reason: Reason::UninstallEntryBroken,
             related: (!app.uninstall_string.trim().is_empty()).then(|| app.uninstall_string.clone()),
-            score: 95,
         });
     }
 }
@@ -1032,7 +1026,7 @@ fn finish_structural(raw: Vec<Structural>, roots: &Roots, others: &[PathBuf], in
             category: item.category,
             reason: item.reason,
             certain: true,
-            score: item.score,
+            confidence: Confidence::new(&[Signal::PointsAtMissingFile]),
             size_kb: 0,
             documents: 0,
             last_modified: None,
@@ -1121,6 +1115,124 @@ fn visit_folder(
         return;
     }
     out.push(FolderCandidate { path: resolved, label, kind: FolderKind::General });
+}
+
+/// In the user folder: Windows' own folders, and ones holding sign-in keys that are never offered.
+const PROFILE_SKIPPED: [&str; 15] = [
+    "appdata", "application data", "local settings", "3d objects", "contacts", "links", "searches", "favorites",
+    "onedrive", ".ssh", ".gnupg", ".aws", ".azure", ".kube", ".docker",
+];
+
+/// Folders that are never offered themselves; what sits inside them is looked at instead.
+const PERSONAL_FOLDERS: [&str; 7] = ["desktop", "documents", "downloads", "pictures", "music", "videos", "saved games"];
+
+/// Folders many tools or games share, looked into the same way.
+const SHARED_FOLDERS: [&str; 8] = [".config", ".cache", ".local", "share", "state", "my games", "source", "repos"];
+
+/// Folder names that do not match the command of the tool that owns them.
+const FOLDER_COMMANDS: [(&str, &str); 7] = [
+    ("vscode", "code"),
+    ("vscode-shared", "code"),
+    ("nuget", "dotnet"),
+    ("android", "adb"),
+    ("m2", "mvn"),
+    ("gemini", "gemini"),
+    ("claude", "claude"),
+];
+
+/// Is a command of the tool this folder is named after still there to be run?
+fn command_still_installed(folder_name: &str, search_folders: &[PathBuf]) -> bool {
+    let bare = folder_name.trim_start_matches('.').to_ascii_lowercase();
+    let command = FOLDER_COMMANDS.iter().find(|(folder, _)| *folder == bare).map_or(bare.as_str(), |(_, command)| *command);
+    removed_tools::command_exists(command, search_folders)
+}
+
+/// The user folder and what is in Documents, Downloads and the rest. Unlike AppData, a name starting
+/// with a dot is a tool's folder here, and the user's own folders are looked into but never offered.
+#[allow(clippy::too_many_arguments)]
+fn visit_user_folder(
+    path: &Path,
+    parent_label: Option<&str>,
+    inside_personal: bool,
+    depth: u32,
+    roots: &Roots,
+    others: &[PathBuf],
+    index: &Index,
+    search_folders: &[PathBuf],
+    out: &mut Vec<FolderCandidate>,
+) {
+    let name = leaf_label(path);
+    let lower = name.to_ascii_lowercase();
+    let excluded = EXCLUDED_FOLDERS.contains(&lower.as_str()) && !PERSONAL_FOLDERS.contains(&lower.as_str());
+    if name.is_empty() || lower.starts_with("microsoft") || lower.starts_with("windows") || excluded {
+        return;
+    }
+    if parent_label.is_none() && PROFILE_SKIPPED.contains(&lower.as_str()) {
+        return;
+    }
+    let Ok(meta) = fs::symlink_metadata(path) else { return };
+    if !meta.is_dir() || is_reparse(&meta) {
+        return;
+    }
+    let resolved = safety::resolve(path);
+    let Some(normalized) = norm(&resolved) else { return };
+    if index.is_owned(&normalized) {
+        return;
+    }
+    let label = match parent_label {
+        Some(parent) => format!("{parent}\\{name}"),
+        None => name.clone(),
+    };
+    let personal_root = parent_label.is_none() && PERSONAL_FOLDERS.contains(&lower.as_str());
+    let shared = SHARED_FOLDERS.contains(&lower.as_str());
+    if personal_root || shared || (index.contains_owned(&normalized) && depth == 0) {
+        if depth >= 3 {
+            return;
+        }
+        for child in child_dirs(&resolved, MAX_VENDOR_CHILDREN) {
+            visit_user_folder(&child, Some(&label), inside_personal || personal_root, depth + 1, roots, others, index, search_folders, out);
+        }
+        return;
+    }
+    let bare = name.trim_start_matches('.');
+    if index.contains_owned(&normalized) || index.claims_product(bare) || index.claims_publisher(bare) || command_still_installed(&name, search_folders) {
+        return;
+    }
+    if is_opaque_name(&name) || has_claimed_descendant(&resolved, index, 2) {
+        return;
+    }
+    if safety::check_path(&resolved, roots, others).is_err() {
+        return;
+    }
+    // A plain folder the user can see is likely theirs; a dot-folder is a tool's.
+    let in_a_tool_folder = name.starts_with('.') || label.starts_with('.');
+    let kind = if inside_personal || !in_a_tool_folder { FolderKind::Personal } else { FolderKind::ProfileTool };
+    out.push(FolderCandidate { path: resolved, label, kind });
+}
+
+fn collect_user_folders(
+    roots: &Roots,
+    index: &Index,
+    others: &[PathBuf],
+    search_folders: &[PathBuf],
+    out: &mut Vec<FolderCandidate>,
+    warnings: &mut Vec<String>,
+) -> usize {
+    let Ok(entries) = fs::read_dir(&roots.profile) else {
+        warn(warnings, format!("Could not read {}", roots.profile.display()));
+        return 0;
+    };
+    // The AppData folders have their own scan; they can sit inside the user folder in a test tree.
+    let app_data: Vec<String> = [&roots.roaming, &roots.local, &roots.local_low].into_iter().filter_map(|path| norm(path)).collect();
+    let mut children: Vec<PathBuf> = entries.flatten().take(MAX_ROOT_CHILDREN).map(|entry| entry.path()).collect();
+    children.sort_by_cached_key(|path| leaf_label(path).to_ascii_lowercase());
+    for child in children {
+        if norm(&child).is_some_and(|child| app_data.iter().any(|folder| within(folder, &child))) {
+            continue;
+        }
+        visit_user_folder(&child, None, false, 0, roots, others, index, search_folders, out);
+    }
+    1
 }
 
 fn collect_general_folders(
@@ -1494,6 +1606,8 @@ fn dev_cache_candidates(roots: &Roots) -> Vec<(&'static str, PathBuf)> {
         ("Maven", p.join(".m2").join("repository")),
         ("Playwright", l.join("ms-playwright")),
         ("Composer", l.join("Composer")),
+        ("npm", p.join("npm-cache")),
+        ("uv", l.join("uv").join("cache")),
     ]
 }
 
@@ -1561,7 +1675,7 @@ fn collect_registry(index: &Index, out: &mut Vec<Orphan>, warnings: &mut Vec<Str
                 category: Category::Registry,
                 reason: Reason::RegistryNoOwner,
                 certain: false,
-                score: 50,
+                confidence: Confidence::new(&[Signal::NoInstalledOwner]),
                 size_kb: 0,
                 documents: 0,
                 last_modified: None,
@@ -1586,16 +1700,21 @@ fn category_rank(category: Category) -> u8 {
         Category::Steam => 8,
         Category::MsiCache => 9,
         Category::DevCache => 10,
+        Category::UserFolder => 11,
     }
 }
 
 /// Finds leftovers that no installed program, Store package, running process, live shortcut,
 /// startup entry, scheduled task, service or remembered executable claims. Read-only.
-fn collect_removed_tools(roots: &Roots, index: &Index, others: &[PathBuf], out: &mut Vec<FolderCandidate>) -> usize {
-    let search_folders: Vec<PathBuf> =
-        std::env::var_os("PATH").map(|path| std::env::split_paths(&path).collect()).unwrap_or_default();
+fn collect_removed_tools(
+    roots: &Roots,
+    index: &Index,
+    others: &[PathBuf],
+    search_folders: &[PathBuf],
+    out: &mut Vec<FolderCandidate>,
+) -> usize {
     let mut scanned = 0;
-    for (label, path) in removed_tools::leftover_folders(roots, &search_folders) {
+    for (label, path) in removed_tools::leftover_folders(roots, search_folders) {
         let Ok(meta) = fs::symlink_metadata(&path) else { continue };
         if !meta.is_dir() || is_reparse(&meta) {
             continue;
@@ -1643,12 +1762,18 @@ pub fn scan(installed: &[App], roots: &Roots) -> Report {
 
     let mut folder_candidates = Vec::new();
     let mut scanned_roots = 0usize;
+    let search_folders: Vec<PathBuf> =
+        std::env::var_os("PATH").map(|path| std::env::split_paths(&path).collect()).unwrap_or_default();
     scanned_roots += collect_general_folders(roots, &index, &others, &mut folder_candidates, &mut warnings);
+    // A tool that can still be run owns its folder in AppData just as much.
+    // "uv\credentials" belongs to uv as much as "uv" does, so every part of the name is asked about.
+    folder_candidates.retain(|candidate| !candidate.label.split('\\').any(|part| command_still_installed(part, &search_folders)));
+    scanned_roots += collect_user_folders(roots, &index, &others, &search_folders, &mut folder_candidates, &mut warnings);
     scanned_roots += collect_store_data(roots, &index, &others, &mut folder_candidates, &mut warnings);
     scanned_roots += collect_steam(roots, &index, &others, &mut folder_candidates, &mut warnings);
     scanned_roots += collect_msi_cache(roots, &index, &others, &mut folder_candidates, &mut warnings);
     scanned_roots += collect_dev_caches(roots, &others, &mut folder_candidates, &mut warnings);
-    scanned_roots += collect_removed_tools(roots, &index, &others, &mut folder_candidates);
+    scanned_roots += collect_removed_tools(roots, &index, &others, &search_folders, &mut folder_candidates);
     scanned_roots += collect_registry(&index, &mut items, &mut warnings);
     items.extend(measure_folders(folder_candidates, roots, &others, &missing_history, now_secs()));
 
@@ -1658,7 +1783,7 @@ pub fn scan(installed: &[App], roots: &Roots) -> Report {
         category_rank(a.category)
             .cmp(&category_rank(b.category))
             .then_with(|| b.certain.cmp(&a.certain))
-            .then_with(|| b.score.cmp(&a.score))
+            .then_with(|| b.confidence.points.cmp(&a.confidence.points))
             .then_with(|| b.size_kb.cmp(&a.size_kb))
             .then_with(|| a.label.to_ascii_lowercase().cmp(&b.label.to_ascii_lowercase()))
     });
@@ -1669,6 +1794,7 @@ pub fn scan(installed: &[App], roots: &Roots) -> Report {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::confidence::Rating;
     use crate::testutil::Sandbox;
 
     fn app_in(id: &str, name: &str, location: &Path) -> App {
@@ -1723,20 +1849,43 @@ mod tests {
     }
 
     #[test]
-    fn folder_verdict_never_preselects_uncertain_or_recent_data() {
+    fn folder_ratings_tick_only_what_is_old_and_clearly_unused() {
         let now = 2_000_000_000u64;
         let old_file = FolderStats { entries: 1, bytes: 4096, newest: Some(now - VERY_STALE_SECS - 1), contains_executable: false, readable: true, ..FolderStats::default() };
         let recent_file = FolderStats { newest: Some(now - 60), ..old_file };
         let old_empty = FolderStats { entries: 0, bytes: 0, newest: Some(now - VERY_STALE_SECS - 1), readable: true, ..FolderStats::default() };
         let recent_empty = FolderStats { newest: Some(now - 60), ..old_empty };
-        assert_eq!(folder_verdict(FolderKind::General, &old_file, now, None), (Reason::FolderNoOwner, 70, false, None));
-        assert_eq!(folder_verdict(FolderKind::General, &recent_file, now, None), (Reason::FolderNoOwner, 35, false, None));
-        assert_eq!(folder_verdict(FolderKind::General, &old_file, now, Some(r"C:\Old\Foo\foo.exe")).0, Reason::FolderPreviousProgram);
-        assert_eq!(folder_verdict(FolderKind::General, &old_empty, now, None), (Reason::FolderEmpty, 95, false, None));
-        assert_eq!(folder_verdict(FolderKind::General, &recent_empty, now, None), (Reason::FolderEmpty, 70, false, None));
-        assert_eq!(folder_verdict(FolderKind::Steam, &old_file, now, None), (Reason::SteamFolderUnowned, 80, false, None));
-        assert!(!folder_verdict(FolderKind::MsiCache, &old_empty, now, None).2);
-        assert_eq!(folder_verdict(FolderKind::DevCache, &recent_file, now, None), (Reason::DevCache, 90, false, None));
+        let old_programs = FolderStats { contains_executable: true, ..old_file };
+        let rate = |kind, stats: &FolderStats, missing| Confidence::new(&folder_verdict(kind, stats, now, missing).1).rating;
+
+        assert_eq!(rate(FolderKind::General, &old_file, None), Rating::Good);
+        assert_eq!(rate(FolderKind::General, &recent_file, None), Rating::Bad);
+        assert_eq!(rate(FolderKind::General, &old_programs, None), Rating::Questionable);
+        assert_eq!(rate(FolderKind::General, &old_file, Some(r"C:\Old\Foo\foo.exe")), Rating::VeryGood);
+        assert_eq!(rate(FolderKind::General, &old_empty, None), Rating::VeryGood);
+        assert_eq!(rate(FolderKind::General, &recent_empty, None), Rating::Questionable);
+        assert_eq!(rate(FolderKind::Personal, &old_file, None), Rating::Questionable);
+        assert_eq!(rate(FolderKind::DevCache, &recent_file, None), Rating::Questionable);
+        assert_eq!(folder_verdict(FolderKind::Steam, &old_file, now, None).0, Reason::SteamFolderUnowned);
+    }
+
+    #[test]
+    fn tool_folders_in_the_user_folder_are_offered_and_personal_folders_are_only_looked_into() {
+        let s = Sandbox::new("orphans-user-folder");
+        let roots = s.roots();
+        let tool = s.dir(r"Profile\.ridtesttool");
+        s.file(r"Profile\.ridtesttool\settings.json");
+        let in_documents = s.dir(r"Profile\Documents\RidTestOldGame");
+        s.file(r"Profile\Documents\RidTestOldGame\save.dat");
+        let keys = s.dir(r"Profile\.ssh");
+        s.file(r"Profile\.ssh\id_ed25519");
+        let report = scan(&[], &roots);
+        let found = |path: &Path| report.items.iter().find(|item| matches!(&item.target, Target::Dir { path: offered } if Path::new(offered) == path));
+
+        assert_eq!(found(&tool).expect("dot-folder is offered").category, Category::UserFolder);
+        assert!(!found(&in_documents).expect("folder in Documents is offered").certain);
+        assert!(found(&roots.profile.join("Documents")).is_none());
+        assert!(found(&keys).is_none());
     }
 
     #[test]
@@ -1806,7 +1955,7 @@ mod tests {
         let found = report.items.iter().find(|item| item.category == Category::Startup).expect("broken startup link");
         assert_eq!(found.reason, Reason::StartupTargetMissing);
         assert!(found.certain);
-        assert_eq!(found.score, 100);
+        assert_eq!(found.confidence.rating, Rating::VeryGood);
         assert!(found.related.as_deref().is_some_and(|p| p.ends_with("gone.exe")));
     }
 
@@ -1840,7 +1989,6 @@ mod tests {
             category: Category::UninstallEntry,
             reason: Reason::UninstallEntryBroken,
             related: Some(r"C:\Missing\unins000.exe".into()),
-            score: 95,
         }];
         let items = finish_structural(raw, &roots, &[], &Index::default());
         assert_eq!(items.len(), 1, "a broken uninstall entry must survive the allowed-target filter");

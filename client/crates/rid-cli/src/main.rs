@@ -550,6 +550,7 @@ fn purge(batch: &str, json: bool) -> Result<(), Failure> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rid_core::confidence::{Confidence, Signal};
 
     #[test]
     fn a_script_can_tell_the_outcomes_apart() {
@@ -570,7 +571,10 @@ mod tests {
     fn a_reviewed_list_only_narrows_what_the_scan_offers() {
         use rid_core::scan::Evidence;
         let dir = |path: &str| Target::Dir { path: path.into() };
-        let found = |path: &str, certain: bool| Leftover { target: dir(path), evidence: Evidence::NameMatch, certain, size_kb: 0, documents: 0 };
+        let found = |path: &str, certain: bool| {
+            let confidence = Confidence::new(&[Signal::NameMatches]);
+            Leftover { target: dir(path), evidence: Evidence::NameMatch, certain, confidence, size_kb: 0, documents: 0 }
+        };
         let scan = [found(r"C:\Program Files\App", true), found(r"C:\ProgramData\App", true), found(r"C:\Users\me\AppData\Roaming\App", false)];
 
         // As the scan printed it, one item deleted by the reviewer, one path added that no scan offered.

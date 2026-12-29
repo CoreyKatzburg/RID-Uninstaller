@@ -10,6 +10,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
+use crate::confidence::Signal;
 use crate::inventory::App;
 use crate::safety::{self, Roots};
 use crate::scan::{self, Evidence, Leftover, Target};
@@ -177,7 +178,7 @@ pub fn leftovers(rules: &[Rule], roots: &Roots, others: &[PathBuf]) -> Vec<Lefto
             }
             _ => None,
         })
-        .map(|target| scan::leftover(target, Evidence::Rule, false))
+        .map(|target| scan::leftover(target, Evidence::Rule, &[Signal::NamedByRulesList]))
         .collect()
 }
 

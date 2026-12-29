@@ -8,10 +8,11 @@ use serde::{Deserialize, Serialize};
 use winreg::RegKey;
 use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_64KEY};
 
+use crate::confidence::{Confidence, Signal};
 use crate::inventory::{App, Source};
 use crate::safety::{self, Roots, norm, within};
 use crate::startup::expand_env;
-use crate::{classes, cmdline, links, names, usage};
+use crate::{classes, cmdline, developer_tools, links, names, usage};
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -59,8 +60,10 @@ pub enum Evidence {
 pub struct Leftover {
     pub target: Target,
     pub evidence: Evidence,
-    /// Selected by default. `false` when the evidence leaves room for doubt.
+    /// Selected by default: rated good or better and holding nobody's documents.
     pub certain: bool,
+    /// How sure the match is, and the reasons for it.
+    pub confidence: Confidence,
     pub size_kb: u64,
     /// Files inside that look like the user's own work. Any at all and the item is not
     /// selected by default, whatever the evidence.
@@ -89,13 +92,26 @@ fn measure(dir: &Path) -> (u64, u32) {
     })
 }
 
-pub(crate) fn leftover(target: Target, evidence: Evidence, certain: bool) -> Leftover {
+/// Is the folder at `path` there and holding nothing at all?
+fn is_empty_folder(path: &str) -> bool {
+    fs::read_dir(path).is_ok_and(|mut entries| entries.next().is_none())
+}
+
+pub(crate) fn leftover(target: Target, evidence: Evidence, signals: &[Signal]) -> Leftover {
     let (bytes, documents) = match &target {
         Target::Dir { path } => measure(Path::new(path)),
         Target::File { path } => (fs::metadata(path).map(|m| m.len()).unwrap_or(0), u32::from(is_document(Path::new(path)))),
         _ => (0, 0),
     };
-    Leftover { target, evidence, certain: certain && documents == 0, size_kb: bytes.div_ceil(1024), documents }
+    let mut signals = signals.to_vec();
+    if matches!(&target, Target::Dir { path } if is_empty_folder(path)) {
+        signals.push(Signal::EmptyFolder);
+    }
+    if documents > 0 {
+        signals.push(Signal::HoldsDocuments);
+    }
+    let confidence = Confidence::new(&signals);
+    Leftover { target, evidence, certain: confidence.selected_by_default(), confidence, size_kb: bytes.div_ceil(1024), documents }
 }
 
 pub(crate) fn uninstaller_dir(app: &App) -> Option<PathBuf> {
@@ -143,15 +159,35 @@ pub fn program_folder(app: &App, all: &[App], roots: &Roots) -> Option<PathBuf> 
     program_dir(app, roots, &others, &names::name_keys(&app.name)).map(|(dir, ..)| dir)
 }
 
-/// The program's own folder, with whether that is certain enough to select by default.
-fn program_dir(app: &App, roots: &Roots, others: &[PathBuf], keys: &[String]) -> Option<(PathBuf, Evidence, bool)> {
+/// What a folder or key named after the program is worth. A name that another installed program
+/// also has proves nothing about whose it is.
+fn name_signals(evidence: Evidence, unique: bool) -> Vec<Signal> {
+    let mut signals = vec![Signal::NameMatches];
+    if evidence == Evidence::PublisherAndName {
+        signals.push(Signal::PublisherMatches);
+    }
+    if !unique {
+        signals.push(Signal::SharedName);
+    }
+    signals
+}
+
+/// The program's own folder, with what speaks for and against it.
+fn program_dir(app: &App, roots: &Roots, others: &[PathBuf], keys: &[String]) -> Option<(PathBuf, Evidence, Vec<Signal>)> {
     let evidence = if app.install_location.is_empty() { Evidence::UninstallerFolder } else { Evidence::InstallLocation };
     let dir = known_dir(app, roots, others).filter(|dir| dir.is_dir())?;
     let p = norm(&dir)?;
     let inside_other = others.iter().filter_map(|o| norm(o)).any(|o| within(&p, &o));
     // A folder inferred from the uninstaller must also be named after the program.
     let named = dir.file_name().is_some_and(|n| names::is_program(&n.to_string_lossy(), keys));
-    Some((dir, evidence, !inside_other && (evidence == Evidence::InstallLocation || named)))
+    let mut signals = vec![if evidence == Evidence::InstallLocation { Signal::InstallFolder } else { Signal::UninstallerFolder }];
+    if evidence == Evidence::UninstallerFolder && named {
+        signals.push(Signal::NameMatches);
+    }
+    if inside_other {
+        signals.push(Signal::InsideAnotherProgram);
+    }
+    Some((dir, evidence, signals))
 }
 
 fn subdirs(dir: &Path) -> Vec<(String, PathBuf)> {
@@ -214,7 +250,7 @@ pub fn traced(items: &[Target], roots: &Roots, others: &[PathBuf]) -> Vec<Leftov
             }
             Target::Service { .. } | Target::Task { .. } => false,
         })
-        .map(|item| leftover(item.clone(), Evidence::Traced, true))
+        .map(|item| leftover(item.clone(), Evidence::Traced, &[Signal::RecordedDuringInstall]))
         .collect()
 }
 
@@ -242,14 +278,16 @@ pub fn scan(app: &App, all: &[App], roots: &Roots) -> Vec<Leftover> {
     if let Some(name) = app.id.strip_prefix("SCOOP:") {
         let app_dir = PathBuf::from(&app.install_location);
         let persist = app_dir.parent().and_then(Path::parent).map(|root| root.join("persist").join(name));
-        return [(Some(app_dir), Evidence::InstallLocation), (persist, Evidence::NameMatch)]
+        return [(Some(app_dir), Evidence::InstallLocation, Signal::InstallFolder), (persist, Evidence::NameMatch, Signal::NameMatches)]
             .into_iter()
-            .filter_map(|(dir, evidence)| Some((safety::resolve(&dir?), evidence)))
-            .filter(|(dir, _)| dir.is_dir() && safety::check_path(dir, roots, &[]).is_ok())
-            .map(|(dir, evidence)| leftover(Target::Dir { path: dir.to_string_lossy().into_owned() }, evidence, true))
+            .filter_map(|(dir, evidence, signal)| Some((safety::resolve(&dir?), evidence, signal)))
+            .filter(|(dir, ..)| dir.is_dir() && safety::check_path(dir, roots, &[]).is_ok())
+            .map(|(dir, evidence, signal)| leftover(Target::Dir { path: dir.to_string_lossy().into_owned() }, evidence, &[signal]))
             .collect();
     }
-    let keys = names::name_keys(&app.name);
+    // `@openai/codex` leaves `.codex` behind, not a folder with the scope in its name.
+    let own_name = if developer_tools::is_developer_tool(&app.id) { developer_tools::short_name(app) } else { &app.name };
+    let keys = names::name_keys(own_name);
     let publisher = names::publisher_key(&app.publisher);
     let others = other_program_dirs(&[&app.id], all);
     // A name shared with another installed program proves nothing about whose data it is.
@@ -258,8 +296,8 @@ pub fn scan(app: &App, all: &[App], roots: &Roots) -> Vec<Leftover> {
 
     let program = program_dir(app, roots, &others, &keys);
     let program_norm = known_dir(app, roots, &others).and_then(|dir| norm(&dir));
-    if let Some((dir, evidence, certain)) = &program {
-        out.push(leftover(Target::Dir { path: dir.to_string_lossy().into_owned() }, *evidence, *certain));
+    if let Some((dir, evidence, signals)) = &program {
+        out.push(leftover(Target::Dir { path: dir.to_string_lossy().into_owned() }, *evidence, signals));
     }
 
     let product = app.is_msi.then(|| app.id.rsplit(':').next().unwrap_or_default());
@@ -277,7 +315,7 @@ pub fn scan(app: &App, all: &[App], roots: &Roots) -> Vec<Leftover> {
             if safety::check_path(&path, roots, &others).is_ok() {
                 let p = path.to_string_lossy().into_owned();
                 let target = if path.is_dir() { Target::Dir { path: p } } else { Target::File { path: p } };
-                out.push(leftover(target, Evidence::Shortcut, true));
+                out.push(leftover(target, Evidence::Shortcut, &[Signal::PointsIntoProgram]));
             }
         }
     }
@@ -286,7 +324,7 @@ pub fn scan(app: &App, all: &[App], roots: &Roots) -> Vec<Leftover> {
         let path = safety::resolve(&path);
         let already = norm(&path).zip(program_norm.as_ref()).is_some_and(|(p, prog)| within(&p, prog));
         if !already && safety::check_path(&path, roots, &others).is_ok() {
-            out.push(leftover(Target::Dir { path: path.to_string_lossy().into_owned() }, evidence, unique));
+            out.push(leftover(Target::Dir { path: path.to_string_lossy().into_owned() }, evidence, &name_signals(evidence, unique)));
         }
     };
     for root in [&roots.roaming, &roots.local, &roots.local_low, &roots.program_data, &roots.local.join("Programs")] {
@@ -303,12 +341,23 @@ pub fn scan(app: &App, all: &[App], roots: &Roots) -> Vec<Leftover> {
         }
     }
 
+    // Tools keep their settings in the user folder, as `.name` or under `.config`.
+    for (root, needs_dot) in [(roots.profile.clone(), true), (roots.profile.join(".config"), false)] {
+        for (name, path) in subdirs(&root) {
+            if (!needs_dot || name.starts_with('.')) && names::is_program(&name, &keys) {
+                data_dir(path, Evidence::NameMatch);
+            }
+        }
+    }
+
     out.extend(scan_registry(app, &keys, publisher.as_deref(), unique, program_norm.as_deref()));
     if let Some(program) = &program_norm {
         // A folder only known from the uninstaller in it may hold more than this program.
         let sure = !app.install_location.is_empty() || Path::new(program).file_name().is_some_and(|n| names::is_program(&n.to_string_lossy(), &keys));
-        out.extend(classes::registered(program).into_iter().map(|key| leftover(Target::RegKey { key }, Evidence::Registration, sure)));
-        out.extend(usage::records(program, roots).into_iter().map(|target| leftover(target, Evidence::UsageRecord, false)));
+        let registration: &[Signal] =
+            if sure { &[Signal::RegisteredByProgram] } else { &[Signal::RegisteredByProgram, Signal::FolderIsAGuess] };
+        out.extend(classes::registered(program).into_iter().map(|key| leftover(Target::RegKey { key }, Evidence::Registration, registration)));
+        out.extend(usage::records(program, roots).into_iter().map(|target| leftover(target, Evidence::UsageRecord, &[Signal::WindowsUsageRecord])));
     }
     out
 }
@@ -328,18 +377,18 @@ pub(crate) fn open(hive: &str, path: &str) -> Option<RegKey> {
 
 fn scan_registry(app: &App, keys: &[String], publisher: Option<&str>, unique: bool, program: Option<&str>) -> Vec<Leftover> {
     let mut out = Vec::new();
-    let mut key = |key: String, evidence: Evidence, certain: bool| {
+    let mut key = |key: String, evidence: Evidence, signals: &[Signal]| {
         // The uninstaller may already have removed it; only what is still there is a leftover.
         let exists = key.split_once('\\').is_some_and(|(hive, path)| open(hive, path).is_some());
         if exists && safety::check_key(&key).is_ok() {
-            out.push(leftover(Target::RegKey { key }, evidence, certain));
+            out.push(leftover(Target::RegKey { key }, evidence, signals));
         }
     };
 
     if let Some(path) = app.reg_path.strip_prefix("HKEY_LOCAL_MACHINE") {
-        key(format!("HKLM{path}"), Evidence::UninstallEntry, true);
+        key(format!("HKLM{path}"), Evidence::UninstallEntry, &[Signal::OwnListEntry]);
     } else if let Some(path) = app.reg_path.strip_prefix("HKEY_CURRENT_USER") {
-        key(format!("HKCU{path}"), Evidence::UninstallEntry, true);
+        key(format!("HKCU{path}"), Evidence::UninstallEntry, &[Signal::OwnListEntry]);
     }
 
     for hive in ["HKCU", "HKLM"] {
@@ -347,12 +396,12 @@ fn scan_registry(app: &App, keys: &[String], publisher: Option<&str>, unique: bo
             let Some(root) = open(hive, software) else { continue };
             for name in root.enum_keys().flatten() {
                 if names::is_program(&name, keys) {
-                    key(format!(r"{hive}\{software}\{name}"), Evidence::NameMatch, unique);
+                    key(format!(r"{hive}\{software}\{name}"), Evidence::NameMatch, &name_signals(Evidence::NameMatch, unique));
                 } else if publisher.is_some_and(|p| names::key(&name) == p) {
                     let Some(vendor) = open(hive, &format!(r"{software}\{name}")) else { continue };
                     for child in vendor.enum_keys().flatten() {
                         if names::is_program_under_publisher(&child, keys, publisher.unwrap_or_default()) {
-                            key(format!(r"{hive}\{software}\{name}\{child}"), Evidence::PublisherAndName, unique);
+                            key(format!(r"{hive}\{software}\{name}\{child}"), Evidence::PublisherAndName, &name_signals(Evidence::PublisherAndName, unique));
                         }
                     }
                 }
@@ -374,7 +423,7 @@ fn scan_registry(app: &App, keys: &[String], publisher: Option<&str>, unique: bo
             records.push(format!(r"HKLM\{user_data}\{sid}\Products\{code}"));
         }
         for record in records {
-            key(record, Evidence::InstallerRecord, true);
+            key(record, Evidence::InstallerRecord, &[Signal::InstallerRecord]);
         }
     }
 
@@ -391,7 +440,7 @@ fn scan_registry(app: &App, keys: &[String], publisher: Option<&str>, unique: bo
                 if entry.get_value::<String, _>("").is_ok_and(|exe| runs_from(&exe, program)) {
                     let k = format!(r"{hive}\{app_paths}\{name}");
                     if safety::check_key(&k).is_ok() {
-                        out.push(leftover(Target::RegKey { key: k }, Evidence::RunsFromFolder, true));
+                        out.push(leftover(Target::RegKey { key: k }, Evidence::RunsFromFolder, &[Signal::PointsIntoProgram]));
                     }
                 }
             }
@@ -401,7 +450,7 @@ fn scan_registry(app: &App, keys: &[String], publisher: Option<&str>, unique: bo
                 for (name, value) in k.enum_values().flatten() {
                     let full = format!(r"{hive}\{run_key}");
                     if runs_from(&value.to_string(), program) && safety::check_value(&full).is_ok() {
-                        out.push(leftover(Target::RegValue { key: full, name }, Evidence::RunsFromFolder, true));
+                        out.push(leftover(Target::RegValue { key: full, name }, Evidence::RunsFromFolder, &[Signal::PointsIntoProgram]));
                     }
                 }
             }
@@ -411,7 +460,7 @@ fn scan_registry(app: &App, keys: &[String], publisher: Option<&str>, unique: bo
     for name in open("HKLM", services).iter().flat_map(|k| k.enum_keys().flatten()) {
         let image: Option<String> = open("HKLM", &format!(r"{services}\{name}")).and_then(|k| k.get_value("ImagePath").ok());
         if image.is_some_and(|i| runs_from(&i, program)) {
-            out.push(leftover(Target::Service { name }, Evidence::RunsFromFolder, true));
+            out.push(leftover(Target::Service { name }, Evidence::RunsFromFolder, &[Signal::PointsIntoProgram]));
         }
     }
     out

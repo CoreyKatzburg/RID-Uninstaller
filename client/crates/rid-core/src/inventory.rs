@@ -44,6 +44,9 @@ pub enum Source {
     Cargo,
     Dotnet,
     Vcpkg,
+    Uv,
+    Go,
+    Bun,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -158,7 +161,7 @@ pub fn list() -> Inventory {
     // The sources do not depend on each other, so they are read side by side.
     let ((mut apps, mut warnings), appx, extra) = std::thread::scope(|s| {
         let appx = s.spawn(|| timed("appx", appx_apps));
-        let extra = s.spawn(|| timed("steam/scoop/chocolatey", crate::sources::list));
+        let extra = s.spawn(|| timed("steam and package managers", crate::sources::list));
         let registry = timed("registry", registry_apps);
         (registry, appx.join(), extra.join())
     });

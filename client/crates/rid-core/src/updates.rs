@@ -98,6 +98,9 @@ fn prefix(source: Source) -> &'static str {
         Source::Cargo => "CARGO",
         Source::Dotnet => "DOTNET",
         Source::Vcpkg => "VCPKG",
+        Source::Uv => "UV",
+        Source::Go => "GO",
+        Source::Bun => "BUN",
         Source::Registry | Source::Store | Source::Steam => "?",
     }
 }

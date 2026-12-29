@@ -118,7 +118,7 @@ pub fn quiet_command(app: &App) -> Option<String> {
     if app.id.starts_with("STEAM:") {
         return None; // Steam always asks
     }
-    if app.id.starts_with("SCOOP:") || app.id.starts_with("CHOCO:") {
+    if app.id.starts_with("SCOOP:") || app.id.starts_with("CHOCO:") || crate::developer_tools::is_developer_tool(&app.id) {
         return Some(app.uninstall_string.clone()); // package managers do not ask
     }
     if !app.quiet_uninstall_string.is_empty() {
