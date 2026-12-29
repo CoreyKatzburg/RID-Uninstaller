@@ -11,6 +11,7 @@ import GlobalSearch from "./GlobalSearch.vue";
 import HistoryDialog from "./HistoryDialog.vue";
 import { type MsgKey, lang, locales, t } from "./i18n";
 import LeftoversView from "./LeftoversView.vue";
+import SuggestionsView from "./SuggestionsView.vue";
 import MenuList, { type MenuItem } from "./MenuList.vue";
 import { prefs, resetColumns } from "./prefs";
 import PrefsDialog from "./PrefsDialog.vue";
@@ -26,6 +27,7 @@ import {
   dropped,
   filter,
   inv,
+  isDeveloperTool,
   job,
   leftovers,
   locate,
@@ -34,6 +36,8 @@ import {
   recentCount,
   refresh,
   refreshOrphans,
+  refreshSuggestions,
+  suggestions,
   refreshStartup,
   refreshUpdates,
   rows,
@@ -50,7 +54,7 @@ import {
   upgrades,
   view,
 } from "./store";
-import { checkOwnUpdate, downloadOwnUpdate, installOwnUpdate, own } from "./selfUpdate";
+import { SELF_UPDATE, checkOwnUpdate, downloadOwnUpdate, installOwnUpdate, own } from "./selfUpdate";
 import StartupView from "./StartupView.vue";
 import TraceDialog from "./TraceDialog.vue";
 import UpdateDialog from "./UpdateDialog.vue";
@@ -146,6 +150,7 @@ const glyphs = {
   details: "M4 5h16v14H4z M14.5 5v14",
   quarantine: "M4 8h16v11H4z M3 4h18v4H3z M10 12h4",
   leftovers: "M12 4l8 4-8 4-8-4z M4 12l8 4 8-4 M4 16l8 4 8-4",
+  suggestions: "M9 18h6 M10 21h4 M12 3a6 6 0 0 0-4 10.5c.6.6 1 1.5 1 2.5h6c0-1 .4-1.9 1-2.5A6 6 0 0 0 12 3z",
   unlisted: "M20 11V8h-9L9 5H4v14h6 M15.5 19a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7z M21 21l-3-3",
   bug: "M9 7a3 3 0 0 1 6 0 M7 10h10v5a5 5 0 0 1-10 0z M12 10v10 M3 13h4 M17 13h4 M4.5 7.5L7 10 M19.5 7.5L17 10 M4.5 20L7.5 17.5 M19.5 20l-3-2.5",
   github:
@@ -178,7 +183,7 @@ const menus = computed<{ label: string; items: MenuItem[] }[]>(() => [
     items: [
       {
         label: t("view.columns"),
-        children: (["size", "date", "publisher", "version", "update", "traced"] as const).map((c) => ({
+        children: (["size", "date", "lastUsed", "publisher", "version", "update", "traced"] as const).map((c) => ({
           label: t(`col.${c}`),
           checked: prefs.columns[c],
           run: () => (prefs.columns[c] = !prefs.columns[c]),
@@ -219,7 +224,7 @@ const menus = computed<{ label: string; items: MenuItem[] }[]>(() => [
   {
     label: t("menu.help"),
     items: [
-      { label: t("help.update"), run: () => checkUpdate(true) },
+      ...(SELF_UPDATE ? [{ label: t("help.update"), run: () => checkUpdate(true) }] : []),
       { label: t("help.about"), key: "F1", run: () => about.value?.showModal() },
     ],
   },
@@ -247,7 +252,11 @@ const ownUpdateText = computed(() => {
   return own.phase === "installing" ? t("upd.busy") : own.phase === "ready" ? t("upd.navReady", own.release.version) : t("upd.nav", own.release.version);
 });
 
-const counts = computed(() => Object.fromEntries(categories.map((c) => [c.id, inv.value.apps.filter((a) => c.id === "all" || a.category === c.id).length])));
+const counts = computed(() =>
+  Object.fromEntries(
+    categories.map((c) => [c.id, inv.value.apps.filter((a) => c.id === "all" || a.category === c.id || (c.id === "apps" && isDeveloperTool(a))).length]),
+  ),
+);
 const moreItems = computed<MenuItem[]>(() => menus.value.map((m) => ({ label: m.label, children: m.items, disabled: !m.items.length })));
 const orphanGroups = computed(() => [
   { value: "all" as const, label: t("or.all") },
@@ -257,6 +266,7 @@ const title = computed(() => {
   if (view.value === "startup") return t("tb.startup");
   if (view.value === "updates") return t("nav.updates");
   if (view.value === "leftovers") return t("nav.leftovers");
+  if (view.value === "suggestions") return t("nav.suggestions");
   if (view.value === "unlisted") return t("nav.unlisted");
   return category.value === "recent" ? t("cat.recent", recentCount.value) : t(`cat.${category.value}`);
 });
@@ -268,7 +278,7 @@ function show(c: ListCategory) {
 
 const refreshing = ref(false);
 const busy = computed(
-  () => refreshing.value || (view.value === "updates" && (upgrades.loading || upgradeJob.running)) || (view.value === "leftovers" && leftovers.scanning) || (view.value === "unlisted" && unlisted.searching),
+  () => refreshing.value || (view.value === "updates" && (upgrades.loading || upgradeJob.running)) || (view.value === "leftovers" && leftovers.scanning) || (view.value === "suggestions" && suggestions.scanning) || (view.value === "unlisted" && unlisted.searching),
 );
 async function reload() {
   if (busy.value) return;
@@ -278,6 +288,7 @@ async function reload() {
   try {
     if (view.value === "updates") await refreshUpdates();
     else if (view.value === "leftovers") await refreshOrphans();
+    else if (view.value === "suggestions") await refreshSuggestions();
     else if (view.value === "unlisted") await (unlisted.root && searchUnlisted(unlisted.root));
     else await (view.value === "startup" ? refreshStartup() : refresh());
   } catch (e) {
@@ -511,6 +522,11 @@ onUnmounted(() => removeEventListener("keydown", onKey));
       </button>
 
       <div class="nav-label">{{ t("nav.tools") }}</div>
+      <button type="button" class="nav" :class="{ active: view === 'suggestions' }" :title="tip(t('nav.suggestions'))" @click="view = 'suggestions'">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path :d="glyphs.suggestions" /></svg>
+        <span class="nav-text">{{ t("nav.suggestions") }}</span>
+        <span class="count">{{ suggestions.items.filter((item) => item.ticked).length || "" }}</span>
+      </button>
       <button
         type="button"
         class="nav"
@@ -645,6 +661,7 @@ onUnmounted(() => removeEventListener("keydown", onKey));
       <UninstallerView v-if="view === 'uninstaller'" ref="uninstaller" />
       <StartupView v-else-if="view === 'startup'" />
       <LeftoversView v-else-if="view === 'leftovers'" />
+      <SuggestionsView v-else-if="view === 'suggestions'" />
       <UnlistedView v-else-if="view === 'unlisted'" />
       <UpdatesView v-else />
 
@@ -657,6 +674,9 @@ onUnmounted(() => removeEventListener("keydown", onKey));
         <template v-else-if="view === 'updates'">
           <span>{{ upgrades.loading ? t("upd.checking") : upgrades.items.length || !silentSources.length ? t("upd.total", upgrades.items.length) : t("upd.notSure") }}</span>
           <span v-if="silentSources.length">{{ t("status.warnings", silentSources.length) }}</span>
+        </template>
+        <template v-else-if="view === 'suggestions'">
+          <span>{{ suggestions.scanning ? t("sug.scanning") : t("sug.total", suggestions.items.length, formatSize(suggestions.items.reduce((sum, item) => sum + item.size_kb, 0)) || "0 KB") }}</span>
         </template>
         <template v-else-if="view === 'leftovers'">
           <span>{{ leftovers.scanning ? t("or.scanning") : t("or.total", leftovers.items.length, formatSize(orphanTotalKb) || "0 KB") }}</span>

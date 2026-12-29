@@ -1,6 +1,6 @@
 /** The preferences' shape and defaults, and reading them from the file of any version. No imports: tested on its own. */
 
-export type SortKey = "name" | "size" | "date" | "publisher" | "version";
+export type SortKey = "name" | "size" | "date" | "publisher" | "version" | "lastUsed";
 
 export const zoomLevels = ["80", "90", "100", "110", "125", "150"] as const;
 export const fontSizes = ["12", "13", "14", "15", "16"] as const;
@@ -13,7 +13,7 @@ export const defaults = {
   zoom: "100" as (typeof zoomLevels)[number],
   compact: false,
   /** What the window opens with: a category of the program list, or another page. */
-  startPage: "apps" as "all" | "apps" | "system" | "hidden" | "store" | "recent" | "updates" | "startup" | "leftovers",
+  startPage: "apps" as "all" | "apps" | "system" | "hidden" | "store" | "recent" | "updates" | "startup" | "leftovers" | "suggestions",
   /** Per table: the user's column order and the widths they dragged columns to. */
   tables: {} as Record<string, { order: string[]; widths: Record<string, number> }>,
   /** Whether the navigation sidebar is expanded, and whether the details panel is shown. */
@@ -41,7 +41,7 @@ export const defaults = {
   parallelCount: 3,
   /** How updates of other software reach the internet. A password is not here: Credential Manager has it. */
   proxy: { mode: "auto" as "off" | "auto" | "manual", host: "127.0.0.1", port: 0, username: "" },
-  columns: { size: true, date: true, publisher: false, version: false, update: false, traced: true },
+  columns: { size: true, date: true, lastUsed: true, publisher: false, version: false, update: false, traced: true },
   showUpdates: true,
   updates: "collapsed" as "collapsed" | "expanded" | "always",
   highlightRecent: true,
@@ -89,7 +89,7 @@ const choices: Partial<Record<keyof Prefs, readonly string[]>> = {
   theme: ["auto", "light", "dark"],
   fontSize: fontSizes,
   zoom: zoomLevels,
-  startPage: ["all", "apps", "system", "hidden", "store", "recent", "updates", "startup", "leftovers"],
+  startPage: ["all", "apps", "system", "hidden", "store", "recent", "updates", "startup", "leftovers", "suggestions"],
   quarantine: ["7", "30", "90", "never"],
   downloadKeep: ["7", "30", "90", "never"],
   updates: ["collapsed", "expanded", "always"],

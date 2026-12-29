@@ -4,6 +4,8 @@ import { report } from "./actions";
 import { type Orphan, type OrphanCategory, type Report, api, formatSize, localMessage, targetText } from "./api";
 import { type MsgKey, t } from "./i18n";
 import { prefs } from "./prefs";
+import RatingBadge from "./RatingBadge.vue";
+import RatingReasons from "./RatingReasons.vue";
 import { filter, leftovers, orphanCategories, orphanChecked, refresh, refreshOrphans, spotlight } from "./store";
 import { confirmBox, showMenu, showHistory, showToast } from "./ui";
 
@@ -32,7 +34,6 @@ const resultDialog = ref<HTMLDialogElement>();
 const textOf = (o: Orphan) => targetText(o.target);
 const reasonText = (o: Orphan) => t(`or.${o.reason}` as MsgKey);
 const categoryText = (c: OrphanCategory) => t(`oc.${c}` as MsgKey);
-const scoreLabel = (o: Orphan) => t(o.score >= 85 ? "or.high" : o.score >= 60 ? "or.medium" : "or.low");
 
 const matches = (o: Orphan, q: string) =>
   !q ||
@@ -205,6 +206,7 @@ onMounted(() => {
                 </div>
                 <div class="orphan-path" :title="textOf(o)">{{ textOf(o) }}</div>
                 <div class="orphan-meta">
+                  <RatingBadge :confidence="o.confidence" />
                   <span class="chip" :class="{ warn: !o.certain }">{{ reasonText(o) }}</span>
                   <span v-if="o.last_modified" class="orphan-date">{{ o.last_modified }}</span>
                   <span class="trace-size">{{ formatSize(o.size_kb) }}</span>
@@ -240,8 +242,6 @@ onMounted(() => {
             <dd>{{ categoryText(current.category) }}</dd>
             <dt>{{ t("or.evidence") }}</dt>
             <dd>{{ reasonText(current) }}</dd>
-            <dt>{{ t("or.confidence") }}</dt>
-            <dd>{{ scoreLabel(current) }}</dd>
             <template v-if="current.related">
               <dt>{{ t("or.related") }}</dt>
               <dd class="command">{{ current.related }}</dd>
@@ -255,6 +255,7 @@ onMounted(() => {
               <dd>{{ formatSize(current.size_kb) }}</dd>
             </template>
           </dl>
+          <RatingReasons :confidence="current.confidence" />
           <p v-if="current.documents" class="notice">{{ t("wiz.documents", current.documents) }}</p>
           <p v-if="current.category === 'dev_cache'" class="note">{{ t("or.cacheNote") }}</p>
           <p v-else-if="!current.certain" class="note">{{ t("or.reviewNote") }}</p>

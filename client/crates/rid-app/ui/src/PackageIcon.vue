@@ -5,7 +5,7 @@ import { iconOf } from "./store";
 
 /** The icon of the program a package belongs to; for packages without one, a tile that tells the source. */
 const props = defineProps<{ id: string; source: SourceName; name: string; icon?: string }>();
-const TOOLS: Partial<Record<SourceName, string>> = { npm: "JS", pip: "Py", cargo: "Rs", dotnet: ".N", vcpkg: "C+" };
+const TOOLS: Partial<Record<SourceName, string>> = { npm: "JS", pip: "Py", cargo: "Rs", dotnet: ".N", vcpkg: "C+", uv: "uv", go: "Go", bun: "Bn" };
 const src = computed(() => props.icon || iconOf(props.id));
 const broken = ref(false);
 watch(src, () => (broken.value = false));

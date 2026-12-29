@@ -4,7 +4,7 @@ import {
   type App,
   type Category,
   type Inventory,
-  type Orphan,
+  type Orphan, type Suggestion,
   type OrphanCategory,
   type SourceName,
   type SourceReport,
@@ -25,7 +25,7 @@ import { type Task, type UpgradeEvent, applyEvent, finished, newTask, reset, ret
 // shortcut: a fixed window of days, make it a preference if people ask for another.
 const RECENT_DAYS = 7;
 
-export type View = "uninstaller" | "startup" | "updates" | "leftovers" | "unlisted";
+export type View = "uninstaller" | "startup" | "updates" | "leftovers" | "unlisted" | "suggestions";
 export type ListCategory = Category | "recent" | "all";
 export type JobMode = "uninstall" | "modify" | "force" | "entry";
 
@@ -56,7 +56,7 @@ export const tracedView = ref<TraceRecord | null>(null);
 /** The page chosen in Preferences; to be called once those are read. */
 export function openStartPage() {
   const page = prefs.startPage;
-  if (page === "updates" || page === "startup" || page === "leftovers") view.value = page;
+  if (page === "updates" || page === "startup" || page === "leftovers" || page === "suggestions") view.value = page;
   else category.value = page;
 }
 
@@ -87,7 +87,7 @@ export const listReady = () =>
 
 export const sizeOf = (a: App): number | null => a.size_kb ?? sizes.get(a.id) ?? null;
 
-const byId = computed(() => new Map(inv.value.apps.map((a) => [a.id, a])));
+export const byId = computed(() => new Map(inv.value.apps.map((a) => [a.id, a])));
 
 const childrenOf = computed(() => {
   const map = new Map<string, App[]>();
@@ -109,6 +109,7 @@ function compare(a: App, b: App): number {
   let r: number;
   if (key === "size") r = (sizeOf(a) ?? -1) - (sizeOf(b) ?? -1);
   else if (key === "date") r = (a.install_date ?? "").localeCompare(b.install_date ?? "");
+  else if (key === "lastUsed") r = (lastUsed.value[a.id] ?? 0) - (lastUsed.value[b.id] ?? 0);
   else r = a[key].localeCompare(b[key], undefined, { sensitivity: "base", numeric: true });
   if (r === 0) r = a.name.localeCompare(b.name, undefined, { sensitivity: "base", numeric: true });
   return desc ? -r : r;
@@ -116,7 +117,11 @@ function compare(a: App, b: App): number {
 
 const query = computed(() => filter.value.trim().toLowerCase());
 const matches = (a: App) => !query.value || a.name.toLowerCase().includes(query.value) || a.publisher.toLowerCase().includes(query.value);
-const inCategory = (a: App) => category.value === "all" || (category.value === "recent" ? isRecent(a) : a.category === category.value);
+/** Tools installed with a developer package manager. They are programs like any other, so the main list shows them. */
+export const isDeveloperTool = (a: App) => ["npm", "uv", "cargo", "go", "bun", "dotnet"].includes(a.source) && a.category === "packages";
+const inCategory = (a: App) =>
+  category.value === "all" ||
+  (category.value === "recent" ? isRecent(a) : a.category === category.value || (category.value === "apps" && isDeveloperTool(a)));
 /** Has a row of its own rather than one below its parent's. */
 const onTop = (a: App) => !(a.parent && byId.value.has(a.parent));
 const kidsOf = (a: App) => (prefs.showUpdates ? (childrenOf.value.get(a.id) ?? []) : []);
@@ -189,6 +194,9 @@ async function measure(gen: number, apps: App[]) {
   }
 }
 
+/** Seconds since 1970 at which each program was last opened; no entry means Windows has no record. */
+export const lastUsed = ref<Record<string, number>>({});
+
 export async function refresh() {
   const gen = ++generation;
   loading.value = true;
@@ -210,8 +218,12 @@ export async function refresh() {
   for (const id of [...selected]) if (!ids.has(id)) selected.delete(id);
   for (const id of [...sizes.keys()]) if (!ids.has(id)) sizes.delete(id);
 
-  // Neither is awaited: the list is usable as soon as it is loaded.
+  // None of these is awaited: the list is usable as soon as it is loaded.
   measure(gen, inv.value.apps).catch(console.error);
+  api
+    .lastUsedTimes()
+    .then((times) => gen === generation && (lastUsed.value = times))
+    .catch(console.error);
   api
     .msiLocations()
     .then((found) => {
@@ -245,6 +257,7 @@ export const orphanCategories: OrphanCategory[] = [
   "steam",
   "msi_cache",
   "dev_cache",
+  "user_folder",
 ];
 
 /** Global leftover scan: remnants of programs that are no longer installed. */
@@ -290,6 +303,35 @@ export async function refreshOrphans() {
     }
   } finally {
     leftovers.scanning = false;
+  }
+}
+
+/** What could be removed, with the reason for each. Kept here so switching pages keeps the ticks. */
+export const suggestions = reactive({
+  items: [] as Suggestion[],
+  warnings: [] as string[],
+  scanning: false,
+  scanned: false,
+});
+export const suggestionChecked = reactive(new Set<string>());
+
+export async function refreshSuggestions() {
+  if (suggestions.scanning) return;
+  suggestions.scanning = true;
+  try {
+    const report = await api.suggestions();
+    const before = new Set(suggestionChecked);
+    const seen = new Set(suggestions.items.map((item) => item.id));
+    suggestions.items = report.items;
+    suggestions.warnings = report.warnings;
+    suggestions.scanned = true;
+    // What was there before keeps the user's choice; what is new starts as suggested.
+    suggestionChecked.clear();
+    for (const item of report.items) {
+      if (seen.has(item.id) ? before.has(item.id) : item.ticked) suggestionChecked.add(item.id);
+    }
+  } finally {
+    suggestions.scanning = false;
   }
 }
 

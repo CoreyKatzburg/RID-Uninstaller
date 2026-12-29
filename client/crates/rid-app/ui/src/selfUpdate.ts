@@ -15,7 +15,11 @@ export const own = reactive({
   meter: { progress: null, speed: null, samples: [] } as Meter,
 });
 
+/** Off in this fork: an update from the original project would replace it (see `SELF_UPDATE` in main.rs). */
+export const SELF_UPDATE = false;
+
 export async function checkOwnUpdate() {
+  if (!SELF_UPDATE) return null;
   // What is being downloaded or installed stays what it is.
   if (own.phase === "downloading" || own.phase === "installing") return own.release;
   const before = own.release?.version;

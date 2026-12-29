@@ -3,11 +3,12 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { actionItems, askAbout, canUninstall, jump } from "./actions";
 import { type App, type InstallerInfo, SOURCES, api, appIcon, formatSize } from "./api";
 import { useColumns } from "./columns";
+import { isStale, lastUsedText } from "./when";
 import { type MsgKey, lang, locales, t } from "./i18n";
 import { type SortKey, prefs } from "./prefs";
 import PickBar from "./PickBar.vue";
 import PickIcon from "./PickIcon.vue";
-import { type Row, category, clearPicks, pickedFirst, picking, current, elsewhere, filter, isRecent, loading, rows, selected, selection, setOpen, sizeOf, spotlight, start } from "./store";
+import { type Row, category, clearPicks, current, elsewhere, filter, isRecent, lastUsed, loading, pickedFirst, picking, rows, selected, selection, setOpen, sizeOf, spotlight, start } from "./store";
 import TableHead from "./TableHead.vue";
 import { showMenu } from "./ui";
 
@@ -24,6 +25,7 @@ const cols = useColumns("uninstaller", () => [
   { key: "name", label: t("col.name"), width: 0, sortable: true },
   { key: "size", label: t("col.size"), width: 92, sortable: true, hidden: !prefs.columns.size },
   { key: "date", label: t("col.date"), width: 140, sortable: true, hidden: !prefs.columns.date },
+  { key: "lastUsed", label: t("col.lastUsed"), width: 130, sortable: true, hidden: !prefs.columns.lastUsed },
   { key: "publisher", label: t("col.publisher"), width: 190, sortable: true, hidden: !prefs.columns.publisher },
   { key: "version", label: t("col.version"), width: 130, sortable: true, hidden: !prefs.columns.version },
   { key: "update", label: t("col.update"), width: 110, hidden: !prefs.columns.update },
@@ -245,6 +247,7 @@ watch(
               </div>
               <template v-else-if="c.key === 'size'">{{ formatSize(sizeOf(row.app)) }}</template>
               <template v-else-if="c.key === 'date'">{{ formatDate(row.app.install_date) }}</template>
+              <span v-else-if="c.key === 'lastUsed'" :class="{ stale: isStale(row.app.id), unknown: !lastUsed[row.app.id] }">{{ lastUsedText(lastUsed[row.app.id]) }}</span>
               <template v-else-if="c.key === 'publisher'">{{ row.app.publisher }}</template>
               <template v-else-if="c.key === 'version'">{{ row.app.version }}</template>
               <template v-else-if="c.key === 'update'">
@@ -311,6 +314,8 @@ watch(
             <dt>{{ t("col.date") }}</dt>
             <dd>{{ formatDate(current.install_date) }}</dd>
           </template>
+          <dt>{{ t("col.lastUsed") }}</dt>
+          <dd>{{ lastUsedText(lastUsed[current.id]) }}</dd>
           <template v-if="sizeOf(current)">
             <dt>{{ t("col.size") }}</dt>
             <dd>{{ formatSize(sizeOf(current)) }}</dd>

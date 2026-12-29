@@ -2485,3 +2485,63 @@ input.switch[type="checkbox"]:checked::before {
   white-space: pre-line;
   user-select: text;
 }
+
+/* How sure a finding is: green for sure, amber for doubtful, red for probably not a leftover. */
+.rating {
+  display: inline-block;
+  padding: 1px 7px;
+  border: 1px solid currentColor;
+  border-radius: 999px;
+  font-size: 11px;
+  white-space: nowrap;
+}
+.rating-very_good,
+.rating-good {
+  color: var(--ok);
+}
+.rating-questionable {
+  color: var(--warn);
+}
+.rating-bad {
+  color: var(--danger);
+}
+.rating-reasons ul {
+  margin: 0 0 12px;
+  padding: 0;
+  list-style: none;
+}
+.rating-reasons li,
+.rating-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 0;
+}
+.rating-reasons .points {
+  color: var(--muted);
+}
+.rating-reasons .points.against {
+  color: var(--warn);
+}
+td .stale {
+  color: var(--warn);
+}
+td .unknown {
+  color: var(--muted);
+}
+.confirm-list {
+  max-height: 45vh;
+  overflow: auto;
+  padding: 0;
+  list-style: none;
+}
+.confirm-list li {
+  display: flex;
+  flex-direction: column;
+  padding: 4px 0;
+  overflow-wrap: anywhere;
+}
+.confirm-list span {
+  color: var(--muted);
+  font-size: 12px;
+}

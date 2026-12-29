@@ -3,12 +3,13 @@ import { save } from "@tauri-apps/plugin-dialog";
 import { computed, onMounted, ref } from "vue";
 import { report as showError } from "./actions";
 import { type App, type Leftover, type Proc, type Report, type Unlisted, api, appIcon, formatSize, isDeclined, localMessage, localProblem, targetText } from "./api";
-import { t } from "./i18n";
+import { type MsgKey, t } from "./i18n";
 import { prefs } from "./prefs";
 import { preselected, removableUnseen } from "./review";
 import { type Run, exitText, newRun, runInOrder } from "./runs";
 import { type JobMode, sizeOf } from "./store";
 import { asking, showHistory, showMenu, showToast } from "./ui";
+import RatingBadge from "./RatingBadge.vue";
 
 const props = defineProps<{ mode: JobMode; apps: App[]; itemized?: boolean; unlisted?: Unlisted }>();
 /** `left`: the programs that were tried and are still there. */
@@ -452,6 +453,7 @@ onMounted(() =>
               <template v-if="l.target.kind === 'service'">{{ t("kind.service") }}: </template>
               <template v-else-if="l.target.kind === 'task'">{{ t("kind.task") }}: </template>{{ targetText(l.target) }}
             </span>
+            <RatingBadge :confidence="l.confidence" :title="l.confidence.clues.map((c) => t(`clue.${c.signal}` as MsgKey)).join(', ')" />
             <span v-if="l.documents" class="chip warn">{{ t("wiz.documents", l.documents) }}</span>
             <span v-else class="chip" :class="{ warn: !l.certain }" :title="l.certain ? '' : t('wiz.uncertain')">{{ t(`ev.${l.evidence}`) }}</span>
             <span class="trace-size">{{ formatSize(l.size_kb) }}</span>

@@ -5,6 +5,7 @@ import AiPrefs from "./AiPrefs.vue";
 import { api, formatSize, type InstalledFont, localMessage } from "./api";
 import { lang, locales, type MsgKey, t } from "./i18n";
 import PrefRow from "./PrefRow.vue";
+import { SELF_UPDATE } from "./selfUpdate";
 import ProxyPrefs from "./ProxyPrefs.vue";
 import { prefs, saveError, savePrefs } from "./prefs";
 import { fontSizes, zoomLevels } from "./prefsSchema";
@@ -80,6 +81,7 @@ const startPages = computed(() => [
   { value: "updates" as const, label: t("nav.updates") },
   { value: "startup" as const, label: t("tb.startup") },
   { value: "leftovers" as const, label: t("nav.leftovers") },
+  { value: "suggestions" as const, label: t("nav.suggestions") },
 ]);
 const updateTree = computed(() => [
   { value: "collapsed" as const, label: t("prefs.updatesCollapsed") },
@@ -254,7 +256,7 @@ onUnmounted(() => returnFocus?.isConnected && returnFocus.focus());
             </PrefRow>
             <p v-if="contextMenu.error" class="pref-error" role="alert">{{ contextMenu.error }}</p>
           </section>
-          <section class="pref-group">
+          <section v-if="SELF_UPDATE" class="pref-group">
             <h4>{{ t("prefs.groupRid") }}</h4>
             <PrefRow :label="t('prefs.checkRid')" for="pref-rid"><input id="pref-rid" v-model="prefs.checkUpdates" class="switch" type="checkbox" role="switch" /></PrefRow>
             <PrefRow :label="t('prefs.autoUpdate')" for="pref-auto">

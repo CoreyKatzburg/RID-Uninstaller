@@ -17,6 +17,9 @@ export const SOURCES = {
   cargo: "Cargo",
   dotnet: ".NET Tool",
   vcpkg: "vcpkg",
+  uv: "uv",
+  go: "Go",
+  bun: "Bun",
 };
 
 export interface App {
@@ -183,6 +186,9 @@ export const api = {
   quitAnyway: () => invoke<void>("quit_anyway"),
   scanLeftovers: (ids: string[]) => invoke<Leftover[]>("scan_leftovers", { ids }),
   scanOrphans: () => invoke<OrphanReport>("scan_orphans"),
+  /** Seconds since 1970 at which each program was last opened; one without a record is missing. */
+  lastUsedTimes: () => invoke<Record<string, number>>("last_used_times"),
+  suggestions: () => invoke<{ items: Suggestion[]; warnings: string[] }>("suggestions_list"),
   removeOrphans: (targets: Target[], permanent: boolean) => invoke<Report>("remove_orphans", { targets, permanent }),
   processes: (ids: string[]) => invoke<Proc[]>("processes", { ids }),
   killProcesses: (ids: string[], pids: number[]) => invoke<string[]>("kill_processes", { ids, pids }),
@@ -320,6 +326,7 @@ export type Evidence =
   | "usage_record";
 
 export interface Leftover {
+  confidence: Confidence;
   app_id: string;
   target: Target;
   evidence: Evidence;
@@ -339,7 +346,8 @@ export type OrphanCategory =
   | "store_data"
   | "steam"
   | "msi_cache"
-  | "dev_cache";
+  | "dev_cache"
+  | "user_folder";
 
 export type OrphanReason =
   | "broken_shortcut"
@@ -357,16 +365,43 @@ export type OrphanReason =
   | "dev_cache"
   | "removed_tool_leftover";
 
+export type Rating = "bad" | "questionable" | "good" | "very_good";
+
+/** How sure a finding is, and what speaks for and against it (see `confidence.rs`). */
+export interface Confidence {
+  rating: Rating;
+  points: number;
+  clues: { signal: string; points: number }[];
+}
+
+export type SuggestionGroup = "apps_and_games" | "developer_tools" | "big_folders_and_caches" | "leftovers" | "startup";
+
+export interface Suggestion {
+  id: string;
+  group: SuggestionGroup;
+  name: string;
+  why: "not_opened" | "no_usage_record" | "cache" | "not_changed" | "leftover" | "starts_unopened";
+  action:
+    | { kind: "uninstall"; app_id: string }
+    | { kind: "delete"; target: Target }
+    | { kind: "turn_off_startup"; source: StartupSource; name: string };
+  size_kb: number;
+  ticked: boolean;
+  idle_days: number | null;
+  installed_days: number | null;
+  location: string;
+  leftover: Orphan | null;
+}
+
 export interface Orphan {
   id: string;
   target: Target;
   label: string;
   category: OrphanCategory;
   reason: OrphanReason;
-  /** Selected by default: only broken references are preselected. */
+  /** Selected by default: rated good or better and holding no documents. */
   certain: boolean;
-  /** 0..100 confidence that nothing installed or alive owns this item. */
-  score: number;
+  confidence: Confidence;
   size_kb: number;
   documents: number;
   last_modified: string | null;
