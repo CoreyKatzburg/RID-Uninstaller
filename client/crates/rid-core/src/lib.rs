@@ -28,6 +28,7 @@ pub mod pipe;
 pub mod procs;
 pub mod proxy;
 mod pty;
+mod removed_tools;
 pub mod rules;
 pub mod safety;
 pub mod scan;

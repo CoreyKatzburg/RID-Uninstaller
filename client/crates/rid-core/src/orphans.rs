@@ -26,7 +26,7 @@ use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_6
 use crate::inventory::{App, date_from_unix};
 use crate::safety::{self, Roots, norm, within};
 use crate::scan::{self, Target};
-use crate::{cmdline, links, msi, names, procs, sources, startup, tasks};
+use crate::{cmdline, links, msi, names, procs, removed_tools, sources, startup, tasks};
 
 const RECENT_SECS: u64 = 30 * 86_400;
 const STALE_SECS: u64 = 90 * 86_400;
@@ -67,6 +67,7 @@ pub enum Reason {
     FolderEmpty,
     FolderNoOwner,
     FolderPreviousProgram,
+    RemovedToolLeftover,
     RegistryNoOwner,
     StoreDataUnregistered,
     SteamFolderUnowned,
@@ -111,6 +112,7 @@ enum FolderKind {
     Steam,
     MsiCache,
     DevCache,
+    RemovedTool,
 }
 
 struct FolderCandidate {
@@ -576,6 +578,9 @@ fn folder_verdict(
         // A cache is safe to remove in the sense that its tool rebuilds it, but it is never
         // preselected: the user chooses whether to free the space.
         FolderKind::DevCache => (Reason::DevCache, 90, false, None),
+        // Offered because its package manager is gone, but it can hold things the user made
+        // (Go keeps source code in its folder), so it is never preselected.
+        FolderKind::RemovedTool => (Reason::RemovedToolLeftover, 75, false, None),
         FolderKind::General if empty => {
             let score = if recent { 70 } else { 95 };
             (Reason::FolderEmpty, score, false, None)
@@ -651,6 +656,7 @@ fn measure_folders(
                         FolderKind::Steam => Category::Steam,
                         FolderKind::MsiCache => Category::MsiCache,
                         FolderKind::DevCache => Category::DevCache,
+                        FolderKind::RemovedTool => Category::Folder,
                     },
                     reason,
                     certain: certain && stats.documents == 0,
@@ -1585,6 +1591,32 @@ fn category_rank(category: Category) -> u8 {
 
 /// Finds leftovers that no installed program, Store package, running process, live shortcut,
 /// startup entry, scheduled task, service or remembered executable claims. Read-only.
+fn collect_removed_tools(roots: &Roots, index: &Index, others: &[PathBuf], out: &mut Vec<FolderCandidate>) -> usize {
+    let search_folders: Vec<PathBuf> =
+        std::env::var_os("PATH").map(|path| std::env::split_paths(&path).collect()).unwrap_or_default();
+    let mut scanned = 0;
+    for (label, path) in removed_tools::leftover_folders(roots, &search_folders) {
+        let Ok(meta) = fs::symlink_metadata(&path) else { continue };
+        if !meta.is_dir() || is_reparse(&meta) {
+            continue;
+        }
+        let resolved = safety::resolve(&path);
+        if safety::check_path(&resolved, roots, others).is_err() {
+            continue;
+        }
+        let Some(normalized) = norm(&resolved) else { continue };
+        // Something installed or running still lives in there.
+        if index.owned.iter().any(|owned| within(owned, &normalized)) {
+            continue;
+        }
+        // The general folder scan may have listed it already; this reason says more.
+        out.retain(|candidate| norm(&candidate.path).as_deref() != Some(normalized.as_str()));
+        out.push(FolderCandidate { path: resolved, label: label.to_string(), kind: FolderKind::RemovedTool });
+        scanned += 1;
+    }
+    scanned
+}
+
 pub fn scan(installed: &[App], roots: &Roots) -> Report {
     let started = Instant::now();
     let mut warnings: Vec<String> = Vec::new();
@@ -1616,6 +1648,7 @@ pub fn scan(installed: &[App], roots: &Roots) -> Report {
     scanned_roots += collect_steam(roots, &index, &others, &mut folder_candidates, &mut warnings);
     scanned_roots += collect_msi_cache(roots, &index, &others, &mut folder_candidates, &mut warnings);
     scanned_roots += collect_dev_caches(roots, &others, &mut folder_candidates, &mut warnings);
+    scanned_roots += collect_removed_tools(roots, &index, &others, &mut folder_candidates);
     scanned_roots += collect_registry(&index, &mut items, &mut warnings);
     items.extend(measure_folders(folder_candidates, roots, &others, &missing_history, now_secs()));
 

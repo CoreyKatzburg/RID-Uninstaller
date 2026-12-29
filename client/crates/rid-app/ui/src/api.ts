@@ -354,7 +354,8 @@ export type OrphanReason =
   | "store_data_unregistered"
   | "steam_folder_unowned"
   | "msi_cache_orphan"
-  | "dev_cache";
+  | "dev_cache"
+  | "removed_tool_leftover";
 
 export interface Orphan {
   id: string;
