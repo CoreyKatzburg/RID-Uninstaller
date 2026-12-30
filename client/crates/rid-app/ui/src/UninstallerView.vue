@@ -10,6 +10,7 @@ import PickBar from "./PickBar.vue";
 import PickIcon from "./PickIcon.vue";
 import { type Row, category, clearPicks, current, elsewhere, filter, isRecent, lastUsed, loading, pickedFirst, picking, rows, selected, selection, setOpen, sizeOf, spotlight, start } from "./store";
 import TableHead from "./TableHead.vue";
+import { formatDate, nameParts } from "./tableText";
 import { showMenu } from "./ui";
 
 const listEl = ref<HTMLElement>();
@@ -85,22 +86,6 @@ function sortBy(key: string) {
   if (key === "traced") return;
   if (prefs.sort.key === key) prefs.sort.desc = !prefs.sort.desc;
   else prefs.sort = { key: key as SortKey, desc: false };
-}
-
-function formatDate(day: string | null): string {
-  if (!day) return "";
-  return new Date(`${day}T00:00:00`).toLocaleDateString(locales[lang.value], {
-    year: "numeric",
-    month: "short",
-    day: "2-digit",
-  });
-}
-
-/** Splits a name around the search hit so the hit can be emphasised. */
-function nameParts(name: string): [string, string, string] {
-  const q = filter.value.trim();
-  const at = q ? name.toLowerCase().indexOf(q.toLowerCase()) : -1;
-  return at < 0 ? [name, "", ""] : [name.slice(0, at), name.slice(at, at + q.length), name.slice(at + q.length)];
 }
 
 /** Looks at one program, or, with `keep`, adds it to those picked or takes it out again. */
@@ -238,8 +223,8 @@ watch(
                   <span v-else class="app-icon placeholder" aria-hidden="true"></span>
                 </PickIcon>
                 <span class="text" :title="row.app.name">
-                  {{ nameParts(row.app.name)[0] }}<mark>{{ nameParts(row.app.name)[1] }}</mark
-                  >{{ nameParts(row.app.name)[2] }}
+                  {{ nameParts(row.app.name, filter)[0] }}<mark>{{ nameParts(row.app.name, filter)[1] }}</mark
+                  >{{ nameParts(row.app.name, filter)[2] }}
                   <span v-if="prefs.mark32 && row.app.is_32bit" class="bits">{{ t("list.bit32") }}</span>
                   <span v-if="row.app.update" class="bits" :title="t('upd.availableOf', row.app.update)">↑</span>
                   <span v-if="row.app.broken" class="bits">{{ t("list.broken") }}</span>

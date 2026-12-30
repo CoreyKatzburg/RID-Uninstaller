@@ -1,11 +1,17 @@
 <script setup lang="ts">
+import { computed } from "vue";
 import type { Confidence } from "./api";
 import { type MsgKey, t } from "./i18n";
 import RatingBadge from "./RatingBadge.vue";
 
-/** The rating with each reason for it and what that reason was worth. */
-defineProps<{ confidence: Confidence }>();
-const signed = (points: number) => (points > 0 ? `+${points}` : String(points));
+/** The rating, with what speaks for removing it and what speaks for keeping it. */
+const props = defineProps<{ confidence: Confidence }>();
+const sides = computed(() =>
+  [
+    { heading: t("rate.for"), against: false, clues: props.confidence.clues.filter((clue) => clue.points > 0) },
+    { heading: t("rate.against"), against: true, clues: props.confidence.clues.filter((clue) => clue.points < 0) },
+  ].filter((side) => side.clues.length > 0),
+);
 </script>
 
 <template>
@@ -14,11 +20,11 @@ const signed = (points: number) => (points > 0 ? `+${points}` : String(points));
       <span>{{ t("rate.title") }}</span>
       <RatingBadge :confidence="confidence" />
     </p>
-    <ul>
-      <li v-for="clue in confidence.clues" :key="clue.signal">
-        <span>{{ t(`clue.${clue.signal}` as MsgKey) }}</span>
-        <span class="points" :class="{ against: clue.points < 0 }">{{ signed(clue.points) }}</span>
-      </li>
-    </ul>
+    <template v-for="side in sides" :key="side.heading">
+      <p class="rating-side" :class="{ against: side.against }">{{ side.heading }}</p>
+      <ul>
+        <li v-for="clue in side.clues" :key="clue.signal">{{ t(`clue.${clue.signal}` as MsgKey) }}</li>
+      </ul>
+    </template>
   </div>
 </template>

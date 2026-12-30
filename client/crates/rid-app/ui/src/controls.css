@@ -2517,10 +2517,10 @@ input.switch[type="checkbox"]:checked::before {
   gap: 8px;
   padding: 2px 0;
 }
-.rating-reasons .points {
+.rating-side {
   color: var(--muted);
 }
-.rating-reasons .points.against {
+.rating-side.against {
   color: var(--warn);
 }
 td .stale {
@@ -2544,4 +2544,27 @@ td .unknown {
 .confirm-list span {
   color: var(--muted);
   font-size: 12px;
+}
+
+/* The kinds on the Suggestions and Leftovers pages do not fit on one line. */
+.category-bar {
+  align-items: flex-start;
+  padding-top: 6px;
+  padding-bottom: 6px;
+}
+
+.category-bar.upd-bar .pills {
+  flex-wrap: wrap;
+  overflow: visible;
+}
+
+.pick-bar button:disabled {
+  opacity: 0.55;
+}
+
+/* The rating as a plain coloured word in a table cell. */
+td .rating {
+  padding: 0;
+  border: 0;
+  font-size: inherit;
 }

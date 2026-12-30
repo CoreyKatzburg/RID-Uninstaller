@@ -107,6 +107,8 @@ pub struct Suggestion {
     /// Days since it was last opened, or for a folder since anything in it changed.
     pub idle_days: Option<u64>,
     pub installed_days: Option<u64>,
+    /// For files and folders: the day anything in them last changed, as YYYY-MM-DD.
+    pub last_changed: Option<String>,
     /// Where it is, for the details panel.
     pub location: String,
     /// Why the whole-computer scan offered it, for leftovers and folders.
@@ -178,6 +180,7 @@ fn program_suggestion(app: &App, usage: &Usage, now: u64) -> Option<Suggestion> 
         ticked: why == Why::NotOpened,
         idle_days,
         installed_days,
+        last_changed: None,
         location: app.install_location.clone(),
         leftover: None,
         owner: None,
@@ -220,6 +223,7 @@ fn leftover_suggestion(item: &Orphan, now: u64) -> Suggestion {
         ticked: (item.certain && !may_be_needed) || why == Why::Cache,
         idle_days,
         installed_days: None,
+        last_changed: item.last_modified.clone(),
         location,
         leftover: Some(item.clone()),
         owner: None,
@@ -252,6 +256,7 @@ fn startup_suggestion(item: &startup::Item, apps: &[App], usage: &Usage, now: u6
         ticked: idle_days.is_some(),
         idle_days,
         installed_days: None,
+        last_changed: None,
         location: item.command.clone(),
         leftover: None,
         owner: None,
@@ -274,6 +279,7 @@ fn switched_off_suggestion(item: &startup::Item, roots: &Roots) -> Option<Sugges
         ticked: false,
         idle_days: None,
         installed_days: None,
+        last_changed: None,
         location: item.command.clone(),
         leftover: None,
         owner: None,

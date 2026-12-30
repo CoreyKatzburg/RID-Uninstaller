@@ -428,6 +428,8 @@ export interface Suggestion {
   ticked: boolean;
   idle_days: number | null;
   installed_days: number | null;
+  /** For files and folders: the day anything in them last changed, as YYYY-MM-DD. */
+  last_changed: string | null;
   location: string;
   leftover: Orphan | null;
   /** An installed program whose name it shares. */

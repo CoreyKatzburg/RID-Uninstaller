@@ -2,15 +2,20 @@
 import { computed, nextTick, onMounted, ref, watch } from "vue";
 import { report } from "./actions";
 import { type Orphan, type OrphanCategory, type Report, api, formatSize, localMessage, targetText } from "./api";
+import CategoryBar from "./CategoryBar.vue";
+import type { ColumnDef } from "./columns";
 import { type MsgKey, t } from "./i18n";
+import PickBar from "./PickBar.vue";
+import PickTable from "./PickTable.vue";
 import { prefs } from "./prefs";
 import RatingBadge from "./RatingBadge.vue";
 import RatingReasons from "./RatingReasons.vue";
 import { filter, leftovers, orphanCategories, orphanChecked, refresh, refreshOrphans, spotlight } from "./store";
+import { formatDate } from "./tableText";
 import { confirmBox, showMenu, showHistory, showToast } from "./ui";
 
 const selectedKey = ref<string | null>(null);
-const listEl = ref<HTMLElement>();
+const table = ref<{ reveal: (id: string) => void; scrollToTop: () => void }>();
 const spotted = ref<string | null>(null);
 // Locating a leftover selects its row; its tick, which decides what is removed, is left alone.
 watch(
@@ -20,8 +25,7 @@ watch(
     spotlight.value = null;
     selectedKey.value = spot.id;
     await nextTick();
-    listEl.value?.querySelector<HTMLElement>(".orphan-row.active")?.scrollIntoView({ block: "center" });
-    listEl.value?.focus({ preventScroll: true });
+    table.value?.reveal(spot.id);
     spotted.value = spot.id;
     setTimeout(() => spotted.value === spot.id && (spotted.value = null), 1600);
   },
@@ -43,23 +47,74 @@ const matches = (o: Orphan, q: string) =>
   reasonText(o).toLowerCase().includes(q) ||
   categoryText(o.category).toLowerCase().includes(q);
 
-const groups = computed(() => {
-  const q = filter.value.trim().toLowerCase();
-  return orphanCategories
-    .filter((category) => leftovers.group === "all" || leftovers.group === category)
-    .map((category) => {
-      const items = leftovers.items.filter((o) => o.category === category && matches(o, q));
-      return { category, items, all: items.length > 0 && items.every((o) => orphanChecked.has(o.id)), some: items.some((o) => orphanChecked.has(o.id)) };
-    })
-    .filter((g) => g.items.length > 0);
+const shownGroup = computed({
+  get: () => (leftovers.group === "all" ? "" : leftovers.group),
+  set: (key: string) => (leftovers.group = (key || "all") as OrphanCategory | "all"),
 });
+const kinds = computed(() =>
+  orphanCategories
+    .map((category) => ({ key: category, name: categoryText(category), count: leftovers.items.filter((o) => o.category === category).length }))
+    .filter((kind) => kind.count > 0),
+);
+watch(kinds, (now) => {
+  if (shownGroup.value && !leftovers.scanning && !now.some((kind) => kind.key === shownGroup.value)) shownGroup.value = "";
+});
+watch(shownGroup, () => table.value?.scrollToTop());
 
-const rows = computed(() => groups.value.flatMap((g) => g.items));
+const rows = computed(() => {
+  const q = filter.value.trim().toLowerCase();
+  return leftovers.items.filter((o) => (leftovers.group === "all" || leftovers.group === o.category) && matches(o, q));
+});
 const groupName = computed(() => (leftovers.group === "all" ? t("nav.leftovers") : t(`oc.${leftovers.group}` as MsgKey)));
 const current = computed(() => rows.value.find((o) => o.id === selectedKey.value) ?? null);
 // Only rows the current search/group shows are removed, so a hidden tick can never be deleted by accident.
 const checkedItems = computed(() => rows.value.filter((o) => orphanChecked.has(o.id)));
 const checkedKb = computed(() => checkedItems.value.reduce((sum, o) => sum + o.size_kb, 0));
+const barShown = computed(() => checkedItems.value.length > 0 && !removing.value);
+
+// One click must never take a whole lot of guesses: where some rows are doubtful the button ticks only the sure ones,
+// and a doubtful one is ticked on its own.
+const sureRows = computed(() => rows.value.filter((o) => o.certain));
+const allSure = computed(() => sureRows.value.length === rows.value.length);
+const allTicked = computed(() => sureRows.value.length > 0 && sureRows.value.every((o) => orphanChecked.has(o.id)));
+const tickButton = computed(() => t(allTicked.value ? "pick.none" : allSure.value ? "upd.chooseAll" : "or.chooseSure"));
+
+function untickShown() {
+  for (const item of rows.value) orphanChecked.delete(item.id);
+}
+function tickOrUntick() {
+  if (allTicked.value) return untickShown();
+  for (const item of sureRows.value) orphanChecked.add(item.id);
+}
+
+const columns = computed<ColumnDef[]>(() => [
+  { key: "name", label: t("col.name"), width: 0, sortable: true },
+  { key: "size", label: t("col.size"), width: 92, sortable: true, hidden: !prefs.columns.size },
+  { key: "changed", label: t("col.changed"), width: 130, sortable: true },
+  { key: "safe", label: t("rate.title"), width: 130, sortable: true },
+  { key: "reason", label: t("sug.why"), width: 260, sortable: true },
+  { key: "location", label: t("col.location"), width: 320, sortable: true },
+  { key: "type", label: t("sug.type"), width: 130, sortable: true },
+]);
+
+function sortValue(o: Orphan, column: string): string | number {
+  switch (column) {
+    case "size":
+      return o.size_kb;
+    case "changed":
+      return o.last_modified ?? "";
+    case "safe":
+      return o.confidence.points;
+    case "reason":
+      return reasonText(o);
+    case "location":
+      return textOf(o);
+    case "type":
+      return categoryText(o.category);
+    default:
+      return o.label;
+  }
+}
 const failures = computed(() => resultReport.value?.log.filter((l) => !l.ok) ?? []);
 const okCount = computed(() => (resultReport.value ? resultReport.value.log.length - failures.value.length : 0));
 
@@ -69,13 +124,6 @@ const isRecent = (o: Orphan) => !!o.last_modified && o.last_modified >= cutoff()
 function toggle(o: Orphan) {
   if (orphanChecked.has(o.id)) orphanChecked.delete(o.id);
   else orphanChecked.add(o.id);
-}
-
-function toggleGroup(g: { items: Orphan[]; all: boolean }, checked: boolean) {
-  for (const item of g.items) {
-    if (checked) orphanChecked.add(item.id);
-    else orphanChecked.delete(item.id);
-  }
 }
 
 function registryPath(key: string) {
@@ -100,6 +148,8 @@ function openLocation(o: Orphan) {
 }
 
 function openContext(o: Orphan, e: MouseEvent) {
+  e.preventDefault();
+  e.stopPropagation();
   selectedKey.value = o.id;
   showMenu(e, [
     { label: t("or.copyPath"), run: () => navigator.clipboard.writeText(textOf(o)).catch(report) },
@@ -143,89 +193,75 @@ async function removeSelected() {
   }
 }
 
-function onKey(e: KeyboardEvent) {
-  const list = rows.value;
-  if (!list.length) return;
-  const at = list.findIndex((o) => o.id === selectedKey.value);
-  if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-    e.preventDefault();
-    const to = at < 0 ? 0 : Math.max(0, Math.min(list.length - 1, at + (e.key === "ArrowDown" ? 1 : -1)));
-    selectedKey.value = list[to].id;
-  } else if (e.key === " " && at >= 0 && !(e.target instanceof HTMLInputElement)) {
-    e.preventDefault();
-    toggle(list[at]);
-  }
-}
-
+// Scanned on every visit, so that things uninstalled from another page do not stay listed. Ticks are kept.
 onMounted(() => {
-  // Opening the section runs the scan once; later visits keep the result until refresh or rescan.
-  if (!leftovers.scanned && !leftovers.scanning) refreshOrphans().catch(report);
+  if (!leftovers.scanning) refreshOrphans().catch(report);
 });
 </script>
 
 <template>
   <div class="body">
-    <section ref="listEl" class="list orphan-list" tabindex="0" @keydown="onKey">
-      <div v-if="leftovers.scanning && !leftovers.items.length" class="empty orphan-empty">
-        <p>{{ t("or.scanning") }}</p>
-        <div class="progress" role="progressbar"><i></i></div>
-      </div>
-      <template v-else>
-        <p v-if="!groups.length && filter" class="empty">{{ t("list.noMatch", filter, groupName) }}</p>
-        <p v-else-if="!groups.length && leftovers.items.length" class="empty">{{ t("or.emptyGroup") }}</p>
-        <p v-else-if="!groups.length" class="empty">{{ t("or.none") }}</p>
-        <template v-else>
-          <div v-for="g in groups" :key="g.category" class="orphan-group">
-            <label class="check orphan-group-head">
-              <!-- Review-only groups are ticked item by item: one click must not take a whole category of guesses. -->
-              <input
-                v-if="g.items.every((o) => o.certain)"
-                type="checkbox"
-                :checked="g.all"
-                :indeterminate="g.some && !g.all"
-                @change="toggleGroup(g, ($event.target as HTMLInputElement).checked)"
-              />
-              <span class="orphan-group-title">{{ categoryText(g.category) }}</span>
-              <span class="count">{{ g.items.length }}</span>
-            </label>
-            <div
-              v-for="o in g.items"
-              :key="o.id"
-              class="orphan-row"
-              :class="{ active: o.id === selectedKey, ticked: orphanChecked.has(o.id), spot: spotted === o.id }"
-              @click="selectedKey = o.id"
-              @contextmenu.prevent.stop="openContext(o, $event)"
-            >
-              <label class="orphan-check" @click.stop>
-                <input type="checkbox" :checked="orphanChecked.has(o.id)" :aria-label="`${o.label}: ${textOf(o)}`" @change="toggle(o)" />
-              </label>
-              <div class="orphan-main">
-                <div class="orphan-title">
-                  <span class="orphan-name" :title="o.label">{{ o.label }}</span>
-                  <span v-if="o.documents" class="chip warn">{{ t("wiz.documents", o.documents) }}</span>
-                </div>
-                <div class="orphan-path" :title="textOf(o)">{{ textOf(o) }}</div>
-                <div class="orphan-meta">
-                  <RatingBadge :confidence="o.confidence" />
-                  <span class="chip" :class="{ warn: !o.certain }">{{ reasonText(o) }}</span>
-                  <span v-if="o.last_modified" class="orphan-date">{{ o.last_modified }}</span>
-                  <span class="trace-size">{{ formatSize(o.size_kb) }}</span>
-                </div>
-              </div>
+    <div class="upd-main">
+      <CategoryBar
+        v-if="leftovers.items.length"
+        v-model="shownGroup"
+        :label="t('sug.type')"
+        :total="leftovers.items.length"
+        :kinds="kinds"
+        :button="tickButton"
+        :button-disabled="!sureRows.length"
+        @press="tickOrUntick"
+      />
+      <div class="list-box">
+        <PickTable
+          ref="table"
+          v-model:active-id="selectedKey"
+          table="leftovers"
+          :label="t('nav.leftovers')"
+          :columns="columns"
+          :rows="rows"
+          :row-id="(o) => o.id"
+          :row-name="(o) => o.label"
+          :row-title="(o) => `${o.label}\n${textOf(o)}`"
+          :sort-value="sortValue"
+          :ticked="orphanChecked"
+          :search="filter"
+          :bar-shown="barShown"
+          :spotted="spotted"
+          @toggle="toggle"
+          @tick-all="tickOrUntick"
+          @open="openLocation"
+          @context="openContext"
+        >
+          <template #cell="{ row: o, column }">
+            <template v-if="column === 'size'">{{ formatSize(o.size_kb) }}</template>
+            <template v-else-if="column === 'changed'">{{ formatDate(o.last_modified) }}</template>
+            <RatingBadge v-else-if="column === 'safe'" :confidence="o.confidence" />
+            <span v-else-if="column === 'reason'" :title="reasonText(o)"><span v-if="o.documents" class="chip warn">{{ t("wiz.documents", o.documents) }}</span> {{ reasonText(o) }}</span>
+            <span v-else-if="column === 'location'" :title="textOf(o)">{{ textOf(o) }}</span>
+            <template v-else-if="column === 'type'">{{ categoryText(o.category) }}</template>
+          </template>
+          <template #empty>
+            <div v-if="leftovers.scanning" class="upd-empty" role="status">
+              <div class="progress"><i></i></div>
+              <p>{{ t("or.scanning") }}</p>
             </div>
-          </div>
-        </template>
-      </template>
-    </section>
+            <p v-else-if="filter" class="empty">{{ t("list.noMatch", filter, groupName) }}</p>
+            <p v-else-if="leftovers.items.length" class="empty">{{ t("or.emptyGroup") }}</p>
+            <p v-else class="empty">{{ t("or.none") }}</p>
+          </template>
+        </PickTable>
+        <PickBar :show="barShown" :text="t('sug.selected', checkedItems.length, formatSize(checkedKb) || '0 KB')" @clear="untickShown">
+          <button type="button" class="pick-go" :disabled="leftovers.scanning" @click="removeSelected">{{ leftovers.scanning ? t("or.scanning") : t("or.remove", checkedItems.length) }}</button>
+        </PickBar>
+      </div>
+    </div>
 
     <aside class="panel" :class="{ closed: !prefs.details }" :inert="!prefs.details" aria-live="polite">
       <div class="panel-inner">
         <div class="orphan-actions">
           <button type="button" class="btn" :disabled="leftovers.scanning || removing" @click="rescan">
             {{ leftovers.scanning ? t("or.scanning") : t("or.rescan") }}
-          </button>
-          <button type="button" class="btn danger" :disabled="!checkedItems.length || removing || leftovers.scanning" @click="removeSelected">
-            {{ t("or.remove", checkedItems.length) }}
           </button>
         </div>
         <p v-if="leftovers.scanned" class="note">{{ t("or.scanned", leftovers.scannedRoots, leftovers.durationMs) }}</p>
@@ -238,20 +274,20 @@ onMounted(() => {
             <h2>{{ current.label }}</h2>
           </div>
           <dl class="props">
-            <dt>{{ t("or.category") }}</dt>
+            <dt>{{ t("sug.type") }}</dt>
             <dd>{{ categoryText(current.category) }}</dd>
-            <dt>{{ t("or.evidence") }}</dt>
+            <dt>{{ t("sug.why") }}</dt>
             <dd>{{ reasonText(current) }}</dd>
             <template v-if="current.related">
               <dt>{{ t("or.related") }}</dt>
               <dd class="command">{{ current.related }}</dd>
             </template>
             <template v-if="current.last_modified">
-              <dt>{{ t("or.modified") }}</dt>
-              <dd>{{ current.last_modified }}</dd>
+              <dt>{{ t("col.changed") }}</dt>
+              <dd>{{ formatDate(current.last_modified) }}</dd>
             </template>
             <template v-if="current.size_kb">
-              <dt>{{ t("or.size") }}</dt>
+              <dt>{{ t("col.size") }}</dt>
               <dd>{{ formatSize(current.size_kb) }}</dd>
             </template>
           </dl>

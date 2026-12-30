@@ -217,6 +217,8 @@ export async function refresh() {
   }
   for (const id of [...selected]) if (!ids.has(id)) selected.delete(id);
   for (const id of [...sizes.keys()]) if (!ids.has(id)) sizes.delete(id);
+  // A program that has been uninstalled is taken off the Suggestions page at once.
+  suggestions.items = suggestions.items.filter((item) => item.action.kind !== "uninstall" || ids.has(item.action.app_id));
 
   // None of these is awaited: the list is usable as soon as it is loaded.
   measure(gen, inv.value.apps).catch(console.error);
@@ -288,18 +290,18 @@ export async function refreshOrphans() {
       throw e;
     });
     leftovers.error = "";
-    const first = !leftovers.scanned;
     const before = new Set(orphanChecked);
+    const seen = new Set(leftovers.items.map((item) => item.id));
     leftovers.items = report.items;
     leftovers.warnings = report.warnings;
     leftovers.durationMs = report.duration_ms;
     leftovers.scannedRoots = report.scanned_roots;
     leftovers.scanned = true;
-    // Only broken references are ticked on the first scan; later scans keep the selection
-    // of rows that still exist, so a failed removal stays ticked for another try.
+    // What was there before keeps the user's choice, so a failed removal stays ticked for another try.
+    // What is new starts ticked only if the scan is sure of it.
     orphanChecked.clear();
     for (const item of report.items) {
-      if (first ? item.certain : before.has(item.id)) orphanChecked.add(item.id);
+      if (seen.has(item.id) ? before.has(item.id) : item.certain) orphanChecked.add(item.id);
     }
   } finally {
     leftovers.scanning = false;
@@ -315,21 +317,30 @@ export const suggestions = reactive({
 });
 export const suggestionChecked = reactive(new Set<string>());
 
+/** Set when something changes while a scan is running, so that what it read may already be out of date. */
+let scanAgain = false;
+
 export async function refreshSuggestions() {
-  if (suggestions.scanning) return;
+  if (suggestions.scanning) {
+    scanAgain = true;
+    return;
+  }
   suggestions.scanning = true;
   try {
-    const report = await api.suggestions();
-    const before = new Set(suggestionChecked);
-    const seen = new Set(suggestions.items.map((item) => item.id));
-    suggestions.items = report.items;
-    suggestions.warnings = report.warnings;
-    suggestions.scanned = true;
-    // What was there before keeps the user's choice; what is new starts as suggested.
-    suggestionChecked.clear();
-    for (const item of report.items) {
-      if (seen.has(item.id) ? before.has(item.id) : item.ticked) suggestionChecked.add(item.id);
-    }
+    do {
+      scanAgain = false;
+      const report = await api.suggestions();
+      const before = new Set(suggestionChecked);
+      const seen = new Set(suggestions.items.map((item) => item.id));
+      suggestions.items = report.items;
+      suggestions.warnings = report.warnings;
+      suggestions.scanned = true;
+      // What was there before keeps the user's choice; what is new starts as suggested.
+      suggestionChecked.clear();
+      for (const item of report.items) {
+        if (seen.has(item.id) ? before.has(item.id) : item.ticked) suggestionChecked.add(item.id);
+      }
+    } while (scanAgain);
   } finally {
     suggestions.scanning = false;
   }

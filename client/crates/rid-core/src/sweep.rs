@@ -22,7 +22,7 @@ use windows::core::PCWSTR;
 use winreg::RegKey;
 use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_64KEY};
 
-use crate::inventory::App;
+use crate::inventory::{App, date_from_unix};
 use crate::orphans;
 use crate::safety::{self, Roots, norm, within};
 use crate::scan::{self, Target};
@@ -278,6 +278,7 @@ impl Sweep<'_> {
             ticked,
             idle_days: newest.map(|when| self.now.saturating_sub(when) / 86_400),
             installed_days: None,
+            last_changed: newest.map(date_from_unix),
             location,
             leftover: None,
             owner,
