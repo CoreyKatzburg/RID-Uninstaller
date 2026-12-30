@@ -415,7 +415,17 @@ export type SuggestionReason =
   | "starts_unopened"
   | "switched_off";
 
+export type Content = "browser_extension" | "saved_games" | "sign_in_keys" | "documents" | "programs" | "pictures" | "settings" | "logs" | "cache";
+
+/** What a leftover file or folder is, worked out from what is in it. */
+export interface About {
+  known_as: string | null;
+  contents: Content[];
+  inside: string[];
+}
+
 export interface Suggestion {
+  about: About | null;
   id: string;
   group: SuggestionGroup;
   name: string;
@@ -437,6 +447,7 @@ export interface Suggestion {
 }
 
 export interface Orphan {
+  about: About | null;
   id: string;
   target: Target;
   label: string;

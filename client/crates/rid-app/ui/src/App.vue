@@ -37,6 +37,7 @@ import {
   refreshOrphans,
   refreshSuggestions,
   suggestions,
+  suggestionKb,
   refreshStartup,
   refreshUpdates,
   rows,
@@ -670,7 +671,7 @@ onUnmounted(() => removeEventListener("keydown", onKey));
           <span v-if="silentSources.length">{{ t("status.warnings", silentSources.length) }}</span>
         </template>
         <template v-else-if="view === 'suggestions'">
-          <span>{{ suggestions.scanning ? t("sug.scanning") : t("sug.total", suggestions.items.length, formatSize(suggestions.items.reduce((sum, item) => sum + item.size_kb, 0)) || "0 KB") }}</span>
+          <span>{{ suggestions.scanning ? t("sug.scanning") : t("sug.total", suggestions.items.length, formatSize(suggestions.items.reduce((sum, item) => sum + suggestionKb(item), 0)) || "0 KB") }}</span>
         </template>
         <template v-else-if="view === 'leftovers'">
           <span>{{ leftovers.scanning ? t("or.scanning") : t("or.total", leftovers.items.length, formatSize(orphanTotalKb) || "0 KB") }}</span>

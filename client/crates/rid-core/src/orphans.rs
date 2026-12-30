@@ -25,6 +25,7 @@ use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_6
 
 use crate::confidence::{Confidence, Signal};
 use crate::inventory::{App, date_from_unix};
+use crate::about::{self, About};
 use crate::safety::{self, Roots, norm, within};
 use crate::scan::{self, Target};
 use crate::{cmdline, links, msi, names, procs, removed_tools, sources, startup, tasks, windows_folders};
@@ -97,6 +98,8 @@ pub struct Orphan {
     pub related: Option<String>,
     /// The folder contains executables/libraries; a review hint, never a reason to preselect.
     pub contains_executable: bool,
+    /// What it is and what is in it, for files and folders.
+    pub about: Option<About>,
 }
 
 #[derive(Serialize, Debug, Default)]
@@ -641,7 +644,11 @@ fn measure_folders(
                     }
                     _ => None,
                 };
-                let (reason, signals, related) = folder_verdict(candidate.kind, &stats, now, history);
+                let (reason, mut signals, related) = folder_verdict(candidate.kind, &stats, now, history);
+                let about = about::describe(&candidate.path);
+                if about.contents.contains(&about::Content::SavedGames) {
+                    signals.push(Signal::HoldsSavedGames);
+                }
                 let confidence = Confidence::new(&signals);
                 if !stats.readable && stats.entries == 0 {
                     continue;
@@ -661,13 +668,14 @@ fn measure_folders(
                         FolderKind::ProfileTool | FolderKind::Personal => Category::UserFolder,
                     },
                     reason,
-                    certain: confidence.selected_by_default() && stats.documents == 0,
+                    certain: confidence.selected_by_default() && stats.documents == 0 && !about.needs_a_look(),
                     confidence,
                     size_kb: stats.bytes.div_ceil(1024),
                     documents: stats.documents,
                     last_modified: stats.newest.map(date_from_unix),
                     related,
                     contains_executable: stats.contains_executable,
+                    about: Some(about),
                 };
                 out.lock().unwrap_or_else(|e| e.into_inner()).push(orphan);
             });
@@ -1033,6 +1041,7 @@ fn finish_structural(raw: Vec<Structural>, roots: &Roots, others: &[PathBuf], in
             last_modified: None,
             related: item.related,
             contains_executable: false,
+            about: None,
         });
     }
     out
@@ -1682,6 +1691,7 @@ fn collect_registry(index: &Index, out: &mut Vec<Orphan>, warnings: &mut Vec<Str
                 last_modified: None,
                 related: None,
                 contains_executable: false,
+                about: None,
             });
         }
     }
@@ -1782,6 +1792,13 @@ pub fn scan(installed: &[App], roots: &Roots) -> Report {
     items.retain(|item| seen.insert(item.id.clone()));
     // Windows' own folders are never offered, and what is tied to Windows is left for the user to tick.
     items.retain(|item| !matches!(&item.target, Target::Dir { path } if windows_folders::is_windows_own(Path::new(path), roots)));
+    // A folder that an installed program is known to use is left for the user to tick.
+    for item in &mut items {
+        let Target::Dir { path } = &item.target else { continue };
+        if about::program_using(Path::new(path)).is_some_and(|program| installed.iter().any(|app| app.name.to_lowercase().contains(program))) {
+            item.certain = false;
+        }
+    }
     for item in &mut items {
         if matches!(&item.target, Target::Dir { path } if windows_folders::is_windows_related(Path::new(path))) {
             item.certain = false;

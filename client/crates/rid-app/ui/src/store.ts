@@ -317,6 +317,12 @@ export const suggestions = reactive({
 });
 export const suggestionChecked = reactive(new Set<string>());
 
+/** A program's size is the one the program list shows, so that rows and totals agree everywhere. */
+export function suggestionKb(item: Suggestion): number {
+  const program = item.action.kind === "uninstall" ? byId.value.get(item.action.app_id) : undefined;
+  return (program ? sizeOf(program) : null) ?? item.size_kb;
+}
+
 /** Set when something changes while a scan is running, so that what it read may already be out of date. */
 let scanAgain = false;
 

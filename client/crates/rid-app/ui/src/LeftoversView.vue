@@ -11,7 +11,7 @@ import { prefs } from "./prefs";
 import RatingBadge from "./RatingBadge.vue";
 import RatingReasons from "./RatingReasons.vue";
 import { filter, leftovers, orphanCategories, orphanChecked, refresh, refreshOrphans, spotlight } from "./store";
-import { formatDate } from "./tableText";
+import { aboutText, contentsText, formatDate } from "./tableText";
 import { confirmBox, showMenu, showHistory, showToast } from "./ui";
 
 const selectedKey = ref<string | null>(null);
@@ -89,6 +89,7 @@ function tickOrUntick() {
 
 const columns = computed<ColumnDef[]>(() => [
   { key: "name", label: t("col.name"), width: 0, sortable: true },
+  { key: "about", label: t("col.about"), width: 340, sortable: true },
   { key: "size", label: t("col.size"), width: 92, sortable: true, hidden: !prefs.columns.size },
   { key: "changed", label: t("col.changed"), width: 130, sortable: true },
   { key: "safe", label: t("rate.title"), width: 130, sortable: true },
@@ -99,6 +100,8 @@ const columns = computed<ColumnDef[]>(() => [
 
 function sortValue(o: Orphan, column: string): string | number {
   switch (column) {
+    case "about":
+      return aboutText(o.about);
     case "size":
       return o.size_kb;
     case "changed":
@@ -234,7 +237,8 @@ onMounted(() => {
           @context="openContext"
         >
           <template #cell="{ row: o, column }">
-            <template v-if="column === 'size'">{{ formatSize(o.size_kb) }}</template>
+            <span v-if="column === 'about'" :title="aboutText(o.about)">{{ aboutText(o.about) }}</span>
+            <template v-else-if="column === 'size'">{{ formatSize(o.size_kb) }}</template>
             <template v-else-if="column === 'changed'">{{ formatDate(o.last_modified) }}</template>
             <RatingBadge v-else-if="column === 'safe'" :confidence="o.confidence" />
             <span v-else-if="column === 'reason'" :title="reasonText(o)"><span v-if="o.documents" class="chip warn">{{ t("wiz.documents", o.documents) }}</span> {{ reasonText(o) }}</span>
@@ -273,6 +277,21 @@ onMounted(() => {
           <div class="panel-head">
             <h2>{{ current.label }}</h2>
           </div>
+          <dl v-if="current.about" class="props">
+            <template v-if="current.about.known_as">
+              <dt>{{ t("col.about") }}</dt>
+              <dd>{{ current.about.known_as }}</dd>
+            </template>
+            <template v-if="current.about.contents.length">
+              <dt>{{ t("about.contains") }}</dt>
+              <dd>{{ contentsText(current.about) }}</dd>
+            </template>
+            <template v-if="current.about.inside.length">
+              <dt>{{ t("about.inside") }}</dt>
+              <dd class="command">{{ current.about.inside.join("\n") }}</dd>
+            </template>
+          </dl>
+          <p v-if="current.about?.contents.includes('browser_extension')" class="notice">{{ t("about.extensionWarning") }}</p>
           <dl class="props">
             <dt>{{ t("sug.type") }}</dt>
             <dd>{{ categoryText(current.category) }}</dd>

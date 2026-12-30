@@ -41,6 +41,7 @@ pub enum Signal {
     ContainsPrograms,
     PersonalFolder,
     HoldsDocuments,
+    HoldsSavedGames,
 }
 
 impl Signal {
@@ -59,7 +60,7 @@ impl Signal {
             FolderIsAGuess | ChangedRecently => -3,
             SharedName => -4,
             InsideAnotherProgram => -5,
-            HoldsDocuments => -6,
+            HoldsDocuments | HoldsSavedGames => -6,
         }
     }
 }
@@ -103,7 +104,7 @@ impl Confidence {
         // Saves, projects and the like often have file types no list knows, so anything in a personal
         // folder that is not empty counts as theirs.
         let personal_content = signals.contains(&Signal::PersonalFolder) && !signals.contains(&Signal::EmptyFolder);
-        if signals.contains(&Signal::HoldsDocuments) || personal_content {
+        if signals.contains(&Signal::HoldsDocuments) || signals.contains(&Signal::HoldsSavedGames) || personal_content {
             rating = rating.min(Rating::Questionable);
         }
         Confidence { rating, points, clues }

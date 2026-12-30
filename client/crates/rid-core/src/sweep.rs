@@ -22,6 +22,7 @@ use windows::core::PCWSTR;
 use winreg::RegKey;
 use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WOW64_64KEY};
 
+use crate::about::{self, About};
 use crate::inventory::{App, date_from_unix};
 use crate::orphans;
 use crate::safety::{self, Roots, norm, within};
@@ -268,6 +269,12 @@ impl Sweep<'_> {
 
     #[allow(clippy::too_many_arguments)]
     fn push(&mut self, group: Group, why: Why, name: String, location: String, targets: Vec<Target>, size_kb: u64, ticked: bool, newest: Option<u64>, owner: Option<String>) {
+        // A single file or folder can be described; an empty one has nothing to say.
+        let about = match targets.as_slice() {
+            [Target::Dir { path } | Target::File { path }] if group != Group::EmptyFolders => Some(about::describe(Path::new(path))),
+            _ => None,
+        };
+        let ticked = ticked && !about.as_ref().is_some_and(About::needs_a_look);
         self.found.push(Suggestion {
             id: format!("found:{group:?}:{}:{}", location.to_lowercase(), name.to_lowercase()),
             group,
@@ -279,6 +286,7 @@ impl Sweep<'_> {
             idle_days: newest.map(|when| self.now.saturating_sub(when) / 86_400),
             installed_days: None,
             last_changed: newest.map(date_from_unix),
+            about,
             location,
             leftover: None,
             owner,

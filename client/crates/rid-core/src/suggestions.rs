@@ -10,6 +10,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 
+use crate::about::About;
 use crate::developer_tools::is_developer_tool;
 use crate::inventory::{App, Category};
 use crate::orphans::{self, Orphan};
@@ -109,6 +110,8 @@ pub struct Suggestion {
     pub installed_days: Option<u64>,
     /// For files and folders: the day anything in them last changed, as YYYY-MM-DD.
     pub last_changed: Option<String>,
+    /// What it is and what is in it, for files and folders.
+    pub about: Option<About>,
     /// Where it is, for the details panel.
     pub location: String,
     /// Why the whole-computer scan offered it, for leftovers and folders.
@@ -181,6 +184,7 @@ fn program_suggestion(app: &App, usage: &Usage, now: u64) -> Option<Suggestion> 
         idle_days,
         installed_days,
         last_changed: None,
+        about: None,
         location: app.install_location.clone(),
         leftover: None,
         owner: None,
@@ -224,6 +228,7 @@ fn leftover_suggestion(item: &Orphan, now: u64) -> Suggestion {
         idle_days,
         installed_days: None,
         last_changed: item.last_modified.clone(),
+        about: item.about.clone(),
         location,
         leftover: Some(item.clone()),
         owner: None,
@@ -257,6 +262,7 @@ fn startup_suggestion(item: &startup::Item, apps: &[App], usage: &Usage, now: u6
         idle_days,
         installed_days: None,
         last_changed: None,
+        about: None,
         location: item.command.clone(),
         leftover: None,
         owner: None,
@@ -280,6 +286,7 @@ fn switched_off_suggestion(item: &startup::Item, roots: &Roots) -> Option<Sugges
         idle_days: None,
         installed_days: None,
         last_changed: None,
+        about: None,
         location: item.command.clone(),
         leftover: None,
         owner: None,

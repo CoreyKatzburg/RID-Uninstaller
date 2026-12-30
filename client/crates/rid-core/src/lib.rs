@@ -5,6 +5,7 @@ pub const SERVER: &str = match option_env!("RID_SERVER") {
     _ => "https://rid.bitheart.top",
 };
 
+pub mod about;
 pub mod ai;
 pub mod classes;
 pub mod cmdline;

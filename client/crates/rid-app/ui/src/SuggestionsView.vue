@@ -9,8 +9,8 @@ import PickBar from "./PickBar.vue";
 import PickTable from "./PickTable.vue";
 import { prefs } from "./prefs";
 import RatingReasons from "./RatingReasons.vue";
-import { byId, filter, job, lastUsed, refresh, refreshSuggestions, sizeOf, suggestionChecked, suggestions } from "./store";
-import { formatDate } from "./tableText";
+import { byId, filter, job, lastUsed, refresh, refreshSuggestions, suggestionChecked, suggestionKb, suggestions } from "./store";
+import { aboutText, contentsText, formatDate } from "./tableText";
 import { agoText, isStale, lastUsedText } from "./when";
 
 const GROUPS: SuggestionGroup[] = [
@@ -61,11 +61,6 @@ const summary = (item: Suggestion) => (item.owner ? `${reasonText(item)} · ${t(
 
 /** The installed program behind a row, when the row is one. */
 const programOf = (item: Suggestion): App | undefined => (item.action.kind === "uninstall" ? byId.value.get(item.action.app_id) : undefined);
-/** A program's size is the one the program list shows, so the two pages agree. */
-const sizeKbOf = (item: Suggestion) => {
-  const program = programOf(item);
-  return (program ? sizeOf(program) : null) ?? item.size_kb;
-};
 const lastUsedSeconds = (item: Suggestion) => {
   const program = programOf(item);
   return program ? (lastUsed.value[program.id] ?? 0) : 0;
@@ -73,6 +68,7 @@ const lastUsedSeconds = (item: Suggestion) => {
 
 const columns = computed<ColumnDef[]>(() => [
   { key: "name", label: t("col.name"), width: 0, sortable: true },
+  { key: "about", label: t("col.about"), width: 340, sortable: true },
   { key: "size", label: t("col.size"), width: 92, sortable: true, hidden: !prefs.columns.size },
   { key: "date", label: t("col.date"), width: 140, sortable: true, hidden: !prefs.columns.date },
   { key: "lastUsed", label: t("col.lastUsed"), width: 130, sortable: true, hidden: !prefs.columns.lastUsed },
@@ -87,8 +83,10 @@ const startupIdleDays = (item: Suggestion) => (item.group === "startup" ? item.i
 
 function sortValue(item: Suggestion, column: string): string | number {
   switch (column) {
+    case "about":
+      return aboutText(item.about);
     case "size":
-      return sizeKbOf(item);
+      return suggestionKb(item);
     case "date":
       return programOf(item)?.install_date ?? "";
     case "lastUsed":
@@ -131,9 +129,9 @@ const rows = computed(() => {
 const current = computed(() => rows.value.find((item) => item.id === selectedId.value) ?? null);
 // Only what is shown is removed, so a tick hidden by the search or a filter can never remove anything unseen.
 const chosen = computed(() => rows.value.filter((item) => suggestionChecked.has(item.id)));
-const chosenKb = computed(() => chosen.value.reduce((sum, item) => sum + sizeKbOf(item), 0));
+const chosenKb = computed(() => chosen.value.reduce((sum, item) => sum + suggestionKb(item), 0));
 const currentTargets = computed(() => (current.value?.action.kind === "delete" ? current.value.action.targets : []));
-const totalKb = computed(() => suggestions.items.reduce((sum, item) => sum + sizeKbOf(item), 0));
+const totalKb = computed(() => suggestions.items.reduce((sum, item) => sum + suggestionKb(item), 0));
 const barShown = computed(() => chosen.value.length > 0 && !removing.value);
 
 // Within one kind the button ticks everything. With every kind shown that would take in personal files and saves,
@@ -265,7 +263,8 @@ onMounted(rescan);
             <span v-else class="app-icon placeholder" aria-hidden="true"></span>
           </template>
           <template #cell="{ row: item, column }">
-            <template v-if="column === 'size'">{{ formatSize(sizeKbOf(item)) }}</template>
+            <span v-if="column === 'about'" :title="aboutText(item.about)">{{ aboutText(item.about) }}</span>
+            <template v-else-if="column === 'size'">{{ formatSize(suggestionKb(item)) }}</template>
             <template v-else-if="column === 'date'">{{ formatDate(programOf(item)?.install_date) }}</template>
             <template v-else-if="column === 'lastUsed'">
               <span v-if="programOf(item)" :class="{ stale: isStale(programOf(item)!.id), unknown: !lastUsed[programOf(item)!.id] }">{{ lastUsedText(lastUsed[programOf(item)!.id]) }}</span>
@@ -314,6 +313,21 @@ onMounted(rescan);
           <div class="panel-head">
             <h2>{{ current.name }}</h2>
           </div>
+          <dl v-if="current.about" class="props">
+            <template v-if="current.about.known_as">
+              <dt>{{ t("col.about") }}</dt>
+              <dd>{{ current.about.known_as }}</dd>
+            </template>
+            <template v-if="current.about.contents.length">
+              <dt>{{ t("about.contains") }}</dt>
+              <dd>{{ contentsText(current.about) }}</dd>
+            </template>
+            <template v-if="current.about.inside.length">
+              <dt>{{ t("about.inside") }}</dt>
+              <dd class="command">{{ current.about.inside.join("\n") }}</dd>
+            </template>
+          </dl>
+          <p v-if="current.about?.contents.includes('browser_extension')" class="notice">{{ t("about.extensionWarning") }}</p>
           <dl class="props">
             <dt>{{ t("sug.why") }}</dt>
             <dd>{{ summary(current) }}</dd>
@@ -325,9 +339,9 @@ onMounted(rescan);
               <dt>{{ t("col.changed") }}</dt>
               <dd>{{ formatDate(current.last_changed) }}</dd>
             </template>
-            <template v-if="sizeKbOf(current)">
+            <template v-if="suggestionKb(current)">
               <dt>{{ t("col.size") }}</dt>
-              <dd>{{ formatSize(sizeKbOf(current)) }}</dd>
+              <dd>{{ formatSize(suggestionKb(current)) }}</dd>
             </template>
           </dl>
           <p v-if="current.why === 'not_opened'" class="note">{{ t("sug.recordNote") }}</p>
